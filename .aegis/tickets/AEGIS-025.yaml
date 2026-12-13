@@ -1,0 +1,34 @@
+id: AEGIS-025
+goal: The aegis plugin ships only the skills and the ux-persona agent, with no hooks; repos get the hooks from the bootstrap prompt or tools/install_hooks.py.
+context: >
+  The human found the plugin's hooks of no use: where the bootstrap has wired
+  the same hooks in .claude/settings.json (aegis-core included) they only run
+  twice, and they were the one plugin part that couldn't be confirmed firing
+  on their own. The human chose to remove them (not fix them).
+epic: null
+depends_on: [AEGIS-024]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-025.yaml
+  - .claude-plugin/
+  - README.md
+  - evals/plugin/
+must_not_touch:
+  - .claude/settings.json
+  - .claude/hooks/
+  - .githooks/
+  - tools/install_hooks.py
+non_goals:
+  - Changing the hooks themselves or how the bootstrap and installer wire them.
+  - Rewriting the AEGIS-024 live-check record beyond marking it as history.
+acceptance_criteria:
+  - ".claude-plugin/plugin.json has no hooks field, and neither it nor marketplace.json describes the plugin as having hooks."
+  - "README.md's plugin section says the plugin brings the skills and the ux-persona agent only, and that the hooks (Claude Code and git) come from the bootstrap prompt or tools/install_hooks.py; it no longer warns about running both."
+  - "evals/plugin/test_plugin.py checks that the plugin declares no hooks (failing before the change), and claude plugin validate . still passes."
+verify:
+  - python evals/plugin/test_plugin.py
+  - claude plugin validate .
+  - "! grep -n hooks .claude-plugin/plugin.json"
+smoke: []
+manual_checks:
+  - After merging, run claude plugin update aegis@aegis-core and check that claude plugin details aegis@aegis-core lists no hooks.
