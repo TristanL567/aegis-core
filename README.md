@@ -56,16 +56,13 @@ marketplace:
 /plugin install aegis --marketplace TristanL567/aegis-core
 ```
 
-It gives Claude Code the skills (as `/aegis:write-ticket` and so on), the
-`ux-persona` agent, and the Claude Code hooks: Edit/Write kept inside the
-active ticket, no `git stash`, the validator's verdict recorded. It has no
-version number, so every commit to `main` is an update.
+It gives Claude Code the skills (as `/aegis:write-ticket` and so on) and
+the `ux-persona` agent. It has no version number, so every commit to
+`main` is an update.
 
-It does not bring `AGENTS.md` or the git hooks (commit-msg, post-commit); a
-plugin can't. For those, still run the bootstrap prompt, or
-`tools/install_hooks.py` for the git hooks alone. Use the plugin *or* the
-hooks in `.claude/settings.json` that the bootstrap installs, not both;
-with both, every guard runs twice.
+It brings no hooks and no `AGENTS.md`. For those, run the bootstrap prompt
+in the repo, or `tools/install_hooks.py` for the hooks alone; they belong to
+the repo, so they apply to every agent working in it.
 
 ## How it works
 

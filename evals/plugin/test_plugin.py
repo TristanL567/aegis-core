@@ -32,18 +32,10 @@ class Manifest(unittest.TestCase):
         self.assertEqual(as_list(m["agents"]), ["./.claude/agents/ux-persona.md"])
         self.assertFalse((REPO / "skills").exists() or (REPO / "agents").exists(), "no copies")
 
-    def test_hooks_match_the_project_settings(self):
-        """The same events, matchers and guard modes, run from the plugin's root."""
-        def shape(hooks, run):
-            return {event: [(g.get("matcher"), [run(h) for h in g["hooks"]]) for g in groups]
-                    for event, groups in hooks.items()}
-
-        settings = load(REPO / ".claude" / "settings.json")["hooks"]
-        plugin = load(PLUGIN)["hooks"]
-        prefix = '"$CLAUDE_PROJECT_DIR/.claude/hooks/aegis-guard.sh" '
-        expected = shape(settings, lambda h: ["sh", "${CLAUDE_PLUGIN_ROOT}/.claude/hooks/aegis-guard.sh",
-                                              h["command"].split(prefix, 1)[1]])
-        self.assertEqual(shape(plugin, lambda h: [h["command"], *h.get("args", [])]), expected)
+    def test_no_hooks(self):
+        """The hooks come from the bootstrap or tools/install_hooks.py; in the plugin they only ran twice."""
+        self.assertNotIn("hooks", load(PLUGIN))
+        self.assertFalse((REPO / "hooks").exists())
 
     def test_marketplace_lists_the_repo_as_the_plugin(self):
         mk = load(MARKETPLACE)

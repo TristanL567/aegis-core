@@ -6,7 +6,7 @@
     {
       "name": "aegis",
       "source": ".",
-      "description": "AEGIS skills, the ux-persona agent, and the Claude Code hooks that guard ticket scope and record verdicts."
+      "description": "AEGIS skills and the ux-persona agent."
     }
   ]
 }
