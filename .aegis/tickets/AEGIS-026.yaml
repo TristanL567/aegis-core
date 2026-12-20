@@ -1,0 +1,42 @@
+id: AEGIS-026
+goal: tools/aegis_testcheck.py compares a branch with its base in any pytest project and reports, per test, whether the named tests fail on base and pass on the branch, whether everything that passed before still passes, and whether any test was deleted or weakened.
+context: >
+  First ticket of epic AEGIS-E3, from the research report "Automated
+  validation tests for changes" (2026-12-20). AGENTS.md already demands a
+  check that fails before a behavior change, but only the validator's reading
+  enforces it. This script makes that check mechanical (the report's checks
+  V2-V6), so the validator can run it and interpret its JSON. No
+  off-the-shelf pytest plugin compares base and head. The script must never
+  change the repo's git state, because the validator may not edit files.
+epic: AEGIS-E3
+depends_on: []
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-026.yaml
+  - tools/aegis_testcheck.py
+  - evals/testcheck/
+must_not_touch:
+  - .claude/
+  - .githooks/
+  - tools/install_hooks.py
+  - AGENTS.md
+non_goals:
+  - Reading the ticket file (AEGIS-027 adds --ticket).
+  - Diff coverage, flakiness and test-size checks (AEGIS-029).
+  - Environment-upgrade parity (AEGIS-030).
+  - Mutation testing.
+  - Test runners other than pytest.
+  - Installing pytest or anything else.
+acceptance_criteria:
+  - "Usage: python tools/aegis_testcheck.py --base <ref> [--fail-to-pass <node ID> ...] [--allow-changed <path> ...] [--json <file>], run inside the repo. It uses only the standard library and runs the repo's own `python -m pytest`; without pytest it exits 2 and reports every check as not checked."
+  - "The base is extracted into a temporary directory outside the repo with git archive, and the head versions of the declared fail-to-pass test files are copied into it. The script never runs checkout, stash, reset or any other command that changes git state or the working tree, and it removes the temporary directory, also on failure."
+  - "V2: every --fail-to-pass ID is collected on head (pytest --collect-only), or the check fails naming the missing ID."
+  - "V3 and V4: each --fail-to-pass ID fails or errors on base and passes on head, read per test from JUnit XML, not from log text. A base failure caused only by ImportError or ModuleNotFoundError passes V3 but is marked weak."
+  - "V5: the full suite runs on base and head with JUnit XML; the report lists every test ID that passed on base and fails, errors, is skipped or is missing on head."
+  - "V6: comparing each test file's syntax tree between base and head flags a deleted test function, fewer assert statements in a test, a new skip, skipif or xfail marker, a new `pragma: no cover`, and any change to conftest.py or a snapshot file (__snapshots__/, *.approved.*). A path given with --allow-changed is reported but not flagged."
+  - "Output: a JSON object with one entry per check (V2-V6: pass, fail or not checked, with details) and an overall result, written to --json or stdout; a short text summary goes to stderr. Exit 0 when every check passes, 1 when one fails, 2 on a usage or setup error."
+  - "python evals/testcheck/test_testcheck.py covers, on real git repositories: a correct fix passes; a named test that already passes on base fails V3; an ImportError-only red is marked weak; a test broken on head fails V5; a deleted test, a removed assert and a new skip fail V6; --allow-changed suppresses the flag; the repo's HEAD, index and working tree are byte-identical after a run, also a failing one."
+verify:
+  - uv run --no-project --with pytest python evals/testcheck/test_testcheck.py
+smoke: []
+manual_checks: []
