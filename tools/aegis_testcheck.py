@@ -1,11 +1,18 @@
 """AEGIS testcheck: compares a branch with its base in a pytest project.
 
 Usage, inside the repo:
-  python tools/aegis_testcheck.py --base <ref> [--fail-to-pass <node ID> ...]
+  python tools/aegis_testcheck.py --base <ref> [--ticket <ID>] [--fail-to-pass <node ID> ...]
                                   [--allow-changed <path> ...] [--json <file>]
 
+--ticket reads .aegis/tickets/<ID>.yaml: its tests block's fail_to_pass and
+existing_tests_changed paths are added to --fail-to-pass and --allow-changed.
+
 Checks (the head is the working tree, committed or not):
-  V2  every --fail-to-pass ID is collected in the head run
+  V1  the ticket is ready: every acceptance criterion (plain strings are AC1,
+      AC2, ...) is in tests.criteria_map or tests.manual, and a bug ticket has
+      tests.reproduction with command and observed_on_base
+  V2  every --fail-to-pass ID, and every test in criteria_map, is collected in
+      the head run
   V3  each of them fails or errors on base (a failure that is only an
       ImportError or ModuleNotFoundError counts, but is marked weak)
   V4  each of them passes on head
@@ -17,7 +24,8 @@ Checks (the head is the working tree, committed or not):
 It uses only the standard library and runs `<this python> -m pytest`. Base and
 head are copied into temporary directories, so the repo's git state and files
 never change. Results are read per test from JUnit XML. Exit 0 when every
-check passes, 1 when one fails, 2 on a usage or setup error.
+check passes, 1 when one fails, 2 on a usage or setup error. A ticket without
+a tests block runs V5 and V6 only.
 """
 import argparse
 import ast
@@ -34,9 +42,10 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CHECKS = ("V2", "V3", "V4", "V5", "V6")
+CHECKS = ("V1", "V2", "V3", "V4", "V5", "V6")
 RANK = {"passed": 0, "skipped": 1, "failed": 2, "error": 3}
-WEAK = re.compile(r"\b(ImportError|ModuleNotFoundError)\b")
+# A red that is only an import failure: the failure message itself, not any mention in a traceback.
+WEAK = re.compile(r"(?:collection failure\n)?(?:ImportError|ModuleNotFoundError)\b")
 SKIPS = {"skip", "skipif", "xfail", "skipIf", "skipUnless", "expectedFailure"}
 # Loaded into pytest with -p: tags each JUnit test case with its node ID.
 PLUGIN = '''\
@@ -256,9 +265,195 @@ def integrity(base_tree, head_tree, allowed):
             "details": {"flagged": flagged, "allowed": [f for f in findings if is_allowed(f["path"])]}}
 
 
+# --- reading a ticket: the subset of YAML that tickets use, with the standard library ---------
+
+KEY = re.compile(r"^([A-Za-z_][\w.-]*)\s*:(?:\s+|$)(.*)$")
+
+
+def strip_comment(s):
+    quote = None
+    for i, ch in enumerate(s):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"" and (i == 0 or s[i - 1] in " [,{:"):
+            quote = ch
+        elif ch == "#" and (i == 0 or s[i - 1] in " \t"):
+            return s[:i].rstrip()
+    return s.rstrip()
+
+
+def split_flow(s):
+    """Items of a flow list's inside, split on commas outside quotes and brackets."""
+    items, buf, quote, depth = [], [], None, 0
+    for ch in s:
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "'\"" and not "".join(buf).strip():
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            items.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    if "".join(buf).strip():
+        items.append("".join(buf).strip())
+    return items
+
+
+def scalar(s):
+    s = s.strip()
+    if s.startswith("[") and s.endswith("]"):
+        return [scalar(v) for v in split_flow(s[1:-1])]
+    if s == "{}":
+        return {}
+    if len(s) >= 2 and s[0] == s[-1] == '"':
+        return re.sub(r'\\(["\\])', r"\1", s[1:-1])
+    if len(s) >= 2 and s[0] == s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    if s in ("", "~", "null"):
+        return None
+    if s in ("true", "false"):
+        return s == "true"
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    return s
+
+
+def parse_yaml(text):
+    """Mappings, block and flow lists, quoted and plain scalars, and > or | text."""
+    lines = []  # (indent, content without comment, raw line)
+    for raw in text.splitlines():
+        content = strip_comment(raw)
+        lines.append((len(raw) - len(raw.lstrip(" ")), content.strip(), raw))
+    pos = 0
+
+    def skip():
+        nonlocal pos
+        while pos < len(lines) and not lines[pos][1]:
+            pos += 1
+
+    def is_item(content):
+        return content == "-" or content.startswith("- ")
+
+    def block_text(indent, style):
+        nonlocal pos
+        body = []
+        while pos < len(lines) and (not lines[pos][2].strip() or lines[pos][0] > indent):
+            body.append(lines[pos][2])
+            pos += 1
+        while body and not body[-1].strip():
+            body.pop()
+        cut = min((len(b) - len(b.lstrip(" ")) for b in body if b.strip()), default=0)
+        body = [b[cut:] for b in body]
+        if style.startswith("|"):
+            return "\n".join(body) + "\n"
+        paragraphs = "\n".join(b.strip() for b in body).split("\n\n")
+        return "\n".join(" ".join(p.split("\n")) for p in paragraphs) + "\n"
+
+    def value(rest, indent):
+        """The value after `key:` or `- ` on a line whose children are deeper than indent."""
+        nonlocal pos
+        if rest[:1] in (">", "|"):
+            return block_text(indent, rest)
+        if rest:  # a scalar, maybe continued on deeper lines
+            parts = [rest]
+            while pos < len(lines) and lines[pos][1] and lines[pos][0] > indent:
+                parts.append(lines[pos][1])
+                pos += 1
+            return scalar(" ".join(parts))
+        skip()
+        if pos < len(lines) and (lines[pos][0] > indent or (lines[pos][0] == indent and is_item(lines[pos][1]))):
+            return node(lines[pos][0])
+        return None
+
+    def node(indent):
+        skip()
+        if pos < len(lines) and is_item(lines[pos][1]):
+            return seq(indent)
+        return mapping(indent)
+
+    def seq(indent):
+        nonlocal pos
+        out = []
+        while True:
+            skip()
+            if pos >= len(lines) or lines[pos][0] != indent or not is_item(lines[pos][1]):
+                return out
+            rest = lines[pos][1][1:].strip()
+            if KEY.match(rest):  # `- key: value` starts a mapping at the item's text
+                inner = len(lines[pos][2]) - len(lines[pos][2].lstrip(" -"))
+                lines[pos] = (inner, rest, " " * inner + rest)
+                out.append(mapping(inner))
+            else:
+                pos += 1
+                out.append(value(rest, indent))
+
+    def mapping(indent):
+        nonlocal pos
+        out = {}
+        while True:
+            skip()
+            if pos >= len(lines) or lines[pos][0] != indent:
+                return out
+            m = KEY.match(lines[pos][1])
+            if not m:
+                raise ValueError(f"line {pos + 1}: expected `key: value`, got {lines[pos][2].strip()!r}")
+            pos += 1
+            out[m.group(1)] = value(m.group(2).strip(), indent)
+
+    result = node(0)
+    skip()
+    if pos < len(lines):
+        raise ValueError(f"line {pos + 1}: unexpected indentation")
+    return result
+
+
+def load_ticket(root, tid):
+    path = root / ".aegis" / "tickets" / f"{tid}.yaml"
+    try:
+        ticket = parse_yaml(path.read_text(encoding="utf-8-sig"))
+    except OSError:
+        raise SetupError(f"ticket {tid}: cannot read .aegis/tickets/{tid}.yaml")
+    except ValueError as exc:
+        raise SetupError(f"ticket {tid}: {exc}")
+    if not isinstance(ticket, dict):
+        raise SetupError(f"ticket {tid}: not a mapping")
+    tests = ticket.get("tests")
+    if tests is not None and not isinstance(tests, dict):
+        raise SetupError(f"ticket {tid}: tests must be a mapping")
+    return ticket
+
+
+def as_list(v):
+    return [] if v is None else v if isinstance(v, list) else [v]
+
+
+def readiness(ticket):
+    """V1: every criterion has tests or a manual reason; a bug has its reproduction."""
+    tests = ticket["tests"]
+    mapped = tests.get("criteria_map") or {}
+    manual = tests.get("manual") or {}
+    ids = []
+    for n, c in enumerate(as_list(ticket.get("acceptance_criteria")), 1):
+        ids.append(str(c["id"]) if isinstance(c, dict) and c.get("id") else f"AC{n}")
+    unmapped = [i for i in ids if not as_list(mapped.get(i)) and not manual.get(i)]
+    problems = [f"{i} is in neither criteria_map nor manual" for i in unmapped]
+    if ticket.get("kind") == "bug":
+        repro = tests.get("reproduction") or {}
+        if not isinstance(repro, dict) or not repro.get("command") or not repro.get("observed_on_base"):
+            problems.append("a bug ticket needs tests.reproduction with command and observed_on_base")
+    return {"status": "fail" if problems else "pass", "details": {"criteria": ids, "problems": problems}}
+
+
 # --- the checks --------------------------------------------------------------------------------
 
-def run(root, base_ref, wanted, allowed):
+def run(root, base_ref, wanted, allowed, collect=()):
+    """collect: more node IDs that must be collected (V2), such as a ticket's criteria_map tests."""
     checks = {}
     git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
     with tempfile.TemporaryDirectory(prefix="aegis-testcheck-", ignore_cleanup_errors=True) as tmp:
@@ -287,21 +482,22 @@ def run(root, base_ref, wanted, allowed):
             head_results, head_errors = head_run.result()
             on_base = f2p_run.result() if f2p_run else ({}, [])
 
-        if wanted:
-            missing = [w for w in wanted if not any(matches(n, w) for n in head_results)]
+        must_collect = list(dict.fromkeys([*wanted, *collect]))
+        if must_collect:
+            missing = [w for w in must_collect if not any(matches(n, w) for n in head_results)]
             checks["V2"] = {"status": "fail" if missing else "pass", "details": {"missing": missing}}
+        if wanted:
             red, green = {}, {}
             for w in wanted:
                 status, text = outcome(w, *on_base)
                 red[w] = {"base": status, "red": status in ("failed", "error"),
-                          "weak": status in ("failed", "error") and bool(WEAK.search(text))}
+                          "weak": status in ("failed", "error") and bool(WEAK.match(text))}
                 green[w] = {"head": outcome(w, head_results, head_errors)[0]}
             checks["V3"] = {"status": "pass" if all(v["red"] for v in red.values()) else "fail", "details": red}
             checks["V4"] = {"status": "pass" if all(v["head"] == "passed" for v in green.values()) else "fail",
                             "details": green}
-        else:
-            for v in ("V2", "V3", "V4"):
-                checks[v] = {"status": "not checked", "details": "no --fail-to-pass IDs given"}
+        for v in ("V2", "V3", "V4"):
+            checks.setdefault(v, {"status": "not checked", "details": "no --fail-to-pass IDs given"})
 
         lost = {node: head_results.get(node, {"status": "missing"})["status"]
                 for node, r in sorted(base_results.items())
@@ -324,11 +520,12 @@ def summary(result):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--base", required=True, help="base ref, e.g. main")
+    ap.add_argument("--ticket", metavar="ID", help="read fail_to_pass, existing_tests_changed and V1 from this ticket")
     ap.add_argument("--fail-to-pass", nargs="+", action="extend", default=[], metavar="NODE_ID")
     ap.add_argument("--allow-changed", nargs="+", action="extend", default=[], metavar="PATH")
     ap.add_argument("--json", help="write the JSON result to this file instead of stdout")
     args = ap.parse_args(argv)
-    result = {"base": args.base, "result": "not checked",
+    result = {"base": args.base, "ticket": args.ticket, "result": "not checked",
               "checks": {v: {"status": "not checked", "details": ""} for v in CHECKS}}
     code = 2
     try:
@@ -336,8 +533,24 @@ def main(argv=None):
         if subprocess.run([sys.executable, "-c", probe], capture_output=True).returncode != 0:
             raise SetupError(f"pytest is not installed for {sys.executable}")
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-        result["checks"] = run(root, args.base, [norm(w) for w in args.fail_to_pass],
-                               [a.replace("\\", "/") for a in args.allow_changed])
+        wanted, allowed, collect, v1 = list(args.fail_to_pass), list(args.allow_changed), [], None
+        if args.ticket:
+            ticket = load_ticket(root, args.ticket)
+            if ticket.get("tests") is not None:
+                tests = ticket["tests"]
+                v1 = readiness(ticket)
+                wanted += [str(w) for w in as_list(tests.get("fail_to_pass"))]
+                allowed += [str(e["path"]) if isinstance(e, dict) else str(e)
+                            for e in as_list(tests.get("existing_tests_changed")) if e]
+                collect = [str(t) for ids in (tests.get("criteria_map") or {}).values() for t in as_list(ids)]
+        checks = run(root, args.base, [norm(w) for w in wanted], [norm(a) for a in allowed],
+                     [norm(c) for c in collect])
+        why = "no tests block in the ticket" if args.ticket else "no --ticket given"
+        result["checks"] = {"V1": v1 or {"status": "not checked", "details": why}, **checks}
+        if args.ticket and v1 is None:
+            for v in ("V2", "V3", "V4"):
+                if result["checks"][v]["status"] == "not checked":
+                    result["checks"][v]["details"] = why
         failed = any(c["status"] == "fail" for c in result["checks"].values())
         result["result"], code = ("fail", 1) if failed else ("pass", 0)
     except SetupError as exc:

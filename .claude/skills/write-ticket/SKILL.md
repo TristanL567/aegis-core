@@ -69,6 +69,8 @@ order.
 - `id`: `<PREFIX>-<NNN>`. Reuse the prefix already used in `.aegis/tickets/`
   and take the next free number. Uppercase letters, digits, and hyphens
   only.
+- `kind`: what the ticket must prove; see the table below. Leave it out
+  only for a short ticket.
 - `goal`: the outcome, not the activity. "Invoices show VAT per line", not
   "update invoice code".
 - `context`: why it matters, who it serves, and the design intent or
@@ -90,6 +92,15 @@ order.
 - `acceptance_criteria`: each one checkable by reading the diff or running a
   command. Name observable behavior, not effort: "returns 422 with field
   errors for invalid input", not "handles errors".
+- `tests`: the evidence, in the format's tests block. For each criterion,
+  write one concrete example, an input and the output it must give
+  ("`add(2, 3)` returns `5`"), and name the test that checks that example in
+  `criteria_map`. A criterion no test can check gets a stated reason under
+  `manual` instead. A criterion with neither an example nor a manual reason
+  is a question for the human: ask it, don't invent the answer. List the new
+  tests under `fail_to_pass`; for a bug, fill `reproduction.command` now and
+  leave `observed_on_base` for the implementer's red run. Name every existing
+  test the change may alter in `existing_tests_changed`, with its reason.
 - `verify`: commands that exist in this project today and cover the criteria.
   For a behavior change, include the test that fails before the change.
 - `smoke`: ordered steps that start the dev environment and check the change
@@ -98,6 +109,20 @@ order.
   nothing to run, such as docs or a library without an app.
 - `manual_checks`: only what a human has to look at, such as UI, real data, or
   external systems. `[]` if none.
+
+**Kinds.** Pick the kind by what the change must prove:
+
+| kind | must prove | existing tests may change |
+|---|---|---|
+| feature | new behavior: its tests fail on base and pass after | only those listed, with a reason |
+| bug | the bug (`reproduction`), then its fix | only those listed, with a reason |
+| refactor | nothing changed: every passing test still passes | no |
+| interface | the new contract of an API, CLI, schema or file format | those for the old contract, listed |
+| env-upgrade | the same tests pass before and after the upgrade | no |
+| docs | the text says what the criteria say | no |
+| test-only | the new tests pass and check real expected values | only those listed |
+
+Feature and bug tickets need a `tests` block; for the others it is optional.
 
 **UI tickets.** If the change touches what users see, add two acceptance
 criteria and one smoke step:
@@ -123,6 +148,8 @@ Before showing the ticket, confirm:
   data;
 - every acceptance criterion is covered by a `verify` command, a `smoke`
   step, or a manual check;
+- every criterion has an example and a test in `criteria_map`, or a reason
+  under `manual`;
 - nothing in `goal` or `acceptance_criteria` depends on an unanswered question.
 
 Present the ticket as YAML. For a split, show the ordered list with one-line

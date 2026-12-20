@@ -24,6 +24,55 @@ TESTS = (
     "def test_add_zero():\n    assert add(0, 0) == 0\n"
 )
 NEW_TEST = "\n\ndef test_add_fix():\n    assert add(2, 3) == 5\n"
+FIX_ID = "tests/test_calc.py::test_add_fix"
+
+# A feature ticket with every field of the tests block.
+FULL_TICKET = """id: T-1
+goal: add() adds.
+kind: feature
+allowed_areas:
+  - calc.py
+  - tests/
+acceptance_criteria:
+  - id: AC1
+    text: "add(2, 3) returns 5"   # an example
+  - id: AC2
+    text: The README says so.
+tests:
+  criteria_map:
+    AC1: [tests/test_calc.py::test_add_fix]
+  manual:
+    AC2: a human reads the README
+  fail_to_pass:
+    - tests/test_calc.py::test_add_fix
+  pass_to_pass: full
+  existing_tests_changed:
+    - path: tests/test_calc.py
+      reason: test_sub's second assert duplicated the first
+  size: small
+  diff_coverage_min: 90
+verify: [pytest]
+"""
+PLAIN_TICKET = """id: T-1
+goal: add() adds.
+kind: feature
+acceptance_criteria:
+  - add(2, 3) returns 5
+  - "sub still subtracts: sub(3, 1) == 2"
+tests:
+  criteria_map:
+    AC1: [tests/test_calc.py::test_add_fix]
+    AC2:
+      - tests/test_calc.py::test_sub
+  fail_to_pass: [tests/test_calc.py::test_add_fix]
+"""
+NO_TESTS_TICKET = """id: T-1
+goal: add() adds.
+context: >
+  Folded text: with a colon.
+acceptance_criteria: [add(2, 3) returns 5]
+verify: [pytest]
+"""
 
 
 @unittest.skipUnless(shutil.which("git"), "git not installed")
@@ -166,6 +215,107 @@ class TestCheck(unittest.TestCase):
         p = subprocess.run([sys.executable, str(SCRIPT), "--base", "no-such-ref"], cwd=self.repo,
                            capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 2, p.stderr)
+
+    def test_allow_changed_strips_leading_dot_slash(self):
+        self.write("tests/test_calc.py", TESTS.replace("    assert sub(1, 1) == 0\n", ""))
+        code, r, _ = self.check("--allow-changed", "./tests/")
+        self.assertEqual(r["checks"]["V6"]["status"], "pass", r["checks"]["V6"])
+        self.assertEqual(code, 0, r)
+
+    def test_assertion_mentioning_import_error_is_not_weak(self):
+        self.fix()
+        self.write("tests/test_calc.py", TESTS + NEW_TEST.replace("== 5", '== 5, "no ImportError here"'))
+        code, r, err = self.check("--fail-to-pass", FIX_ID)
+        self.assertEqual(r["checks"]["V3"]["status"], "pass", (err, r))
+        self.assertFalse(r["checks"]["V3"]["details"][FIX_ID]["weak"], r)
+
+    # --- --ticket ---------------------------------------------------------------------------
+
+    def ticket(self, text, tid="T-1"):
+        self.write(f".aegis/tickets/{tid}.yaml", text)
+
+    def test_ticket_with_full_tests_block(self):
+        self.fix()
+        # existing_tests_changed allows this weakened test (V6), fail_to_pass drives V2-V4.
+        self.write("tests/test_calc.py", TESTS.replace("    assert sub(1, 1) == 0\n", "") + NEW_TEST)
+        self.ticket(FULL_TICKET)
+        code, r, err = self.check("--ticket", "T-1")
+        for v in ("V1", "V2", "V3", "V4", "V5", "V6"):
+            self.assertEqual(r["checks"][v]["status"], "pass", (v, err, r["checks"][v]))
+        self.assertIn(FIX_ID, r["checks"]["V3"]["details"])
+        self.assertTrue(r["checks"]["V6"]["details"]["allowed"])
+        self.assertEqual(code, 0, r)
+
+    def test_ticket_with_plain_string_criteria(self):
+        self.fix()
+        self.ticket(PLAIN_TICKET)
+        code, r, err = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V1"]["status"], "pass", (err, r["checks"]["V1"]))
+        self.assertEqual(r["checks"]["V4"]["status"], "pass", r["checks"]["V4"])
+        self.assertEqual(code, 0, r)
+
+    def test_ticket_without_tests_block_runs_v5_and_v6_only(self):
+        self.fix()
+        self.ticket(NO_TESTS_TICKET)
+        code, r, err = self.check("--ticket", "T-1")
+        for v in ("V1", "V2", "V3", "V4"):
+            self.assertEqual(r["checks"][v]["status"], "not checked", (v, err, r["checks"][v]))
+        for v in ("V5", "V6"):
+            self.assertEqual(r["checks"][v]["status"], "pass", (v, r["checks"][v]))
+        self.assertEqual(code, 0, r)
+
+    def test_unmapped_criterion_fails_v1(self):
+        self.fix()
+        self.ticket(FULL_TICKET.replace("  manual:\n    AC2: a human reads the README\n", ""))
+        code, r, _ = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V1"]["status"], "fail", r["checks"]["V1"])
+        problems = json.dumps(r["checks"]["V1"]["details"]["problems"])
+        self.assertIn("AC2", problems)
+        self.assertNotIn("AC1", problems)
+        self.assertEqual(code, 1)
+
+    def test_bug_without_reproduction_fails_v1(self):
+        self.fix()
+        bug = PLAIN_TICKET.replace("kind: feature", "kind: bug")
+        self.ticket(bug)
+        code, r, _ = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V1"]["status"], "fail", r["checks"]["V1"])
+        self.assertIn("reproduction", json.dumps(r["checks"]["V1"]))
+        self.assertEqual(code, 1)
+        self.ticket(bug + "  reproduction:\n    command: pytest tests/test_calc.py\n"
+                          "    observed_on_base: |\n      FAILED tests/test_calc.py::test_add_fix - assert -1 == 5\n")
+        code, r, err = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V1"]["status"], "pass", (err, r["checks"]["V1"]))
+        self.assertEqual(code, 0, r)
+
+    def test_uncollected_criteria_map_id_fails_v2(self):
+        self.fix()
+        self.ticket(PLAIN_TICKET.replace("      - tests/test_calc.py::test_sub", "      - tests/test_calc.py::test_gone"))
+        code, r, _ = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V2"]["status"], "fail", r["checks"]["V2"])
+        self.assertIn("tests/test_calc.py::test_gone", json.dumps(r["checks"]["V2"]))
+        self.assertEqual(code, 1)
+
+    def test_missing_ticket_is_a_setup_error(self):
+        code, r, _ = self.check("--ticket", "T-404")
+        self.assertEqual(code, 2)
+        self.assertIn("T-404", r["error"])
+
+    def test_every_repo_ticket_parses(self):
+        """The reader handles every ticket AEGIS itself has written."""
+        sys.path.insert(0, str(SCRIPT.parent))
+        try:
+            import aegis_testcheck
+        finally:
+            sys.path.pop(0)
+        tickets = sorted((CORE / ".aegis" / "tickets").glob("*.yaml"))
+        self.assertTrue(tickets)
+        for path in tickets:
+            with self.subTest(path.name):
+                t = aegis_testcheck.parse_yaml(path.read_text(encoding="utf-8-sig"))
+                self.assertEqual(t["id"], path.stem)
+                self.assertIsInstance(t["allowed_areas"], list)
+                self.assertTrue(all(isinstance(c, (str, dict)) for c in t["acceptance_criteria"]))
 
     def test_without_pytest_nothing_is_checked(self):
         bare = Path(self.tmp.name) / "bare-venv"  # a fresh venv has no pytest

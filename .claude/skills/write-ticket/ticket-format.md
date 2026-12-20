@@ -7,6 +7,8 @@ id: PROJ-012                  # uppercase letters, digits, hyphens; = file name
 goal: The outcome, in one sentence.
 context: >                    # why it matters, who it serves, and the design
   ...                         # intent or architecture boundary to keep
+kind: feature                 # feature, bug, refactor, interface, env-upgrade,
+                              # docs, test-only; see "Kinds" below
 epic: null                    # epic ID if the ticket belongs to one
 depends_on: []                # ticket IDs or conditions; [] means none
 human_gates: []               # ticket, merge; [] means fully automatic
@@ -18,8 +20,12 @@ must_not_touch:               # wins over allowed_areas
   - src/billing/migrations/
 non_goals:                    # adjacent work that is explicitly out of scope
   - ...
-acceptance_criteria:          # each one objectively checkable
-  - ...
+acceptance_criteria:          # each one objectively checkable; plain strings
+  - id: AC1                   # are AC1, AC2, ... in order, or give {id, text}
+    text: ...
+tests:                        # the evidence; see "Tests block" below
+  criteria_map:
+    AC1: [tests/billing/test_invoice.py::test_vat_per_line]
 verify:                       # commands the validator runs
   - pytest tests/billing
 smoke:                        # how to start the dev environment, then what
@@ -42,6 +48,79 @@ allowed_areas: [.aegis/tickets/PROJ-013.yaml, templates/footer.html]
 acceptance_criteria: [The footer has a link to /privacy labelled "Privacy".]
 verify: ['grep -q "href=\"/privacy\">Privacy<" templates/footer.html']
 ```
+
+## Acceptance criteria and IDs
+
+A criterion is a plain string or an `{id, text}` mapping. Plain strings get
+the IDs `AC1`, `AC2`, ... by position; use one form per ticket, and give IDs
+when criteria may be reordered later. The `tests` block refers to criteria by
+these IDs.
+
+## Tests block
+
+The `tests` block declares which tests prove the ticket. The paths are pytest
+node IDs relative to the repo root (`tests/test_x.py::test_name`, or a file or
+class to mean every test in it). `tools/aegis_testcheck.py --ticket <ID>`
+reads it.
+
+```yaml
+tests:
+  criteria_map:               # criterion ID -> the tests that check it
+    AC1: [tests/billing/test_invoice.py::test_vat_per_line]
+    AC2:
+      - tests/billing/test_invoice.py::test_rounding
+  manual:                     # criterion ID -> why no test can check it
+    AC3: a human compares the PDF with the template
+  fail_to_pass:               # red on the base, green on the head
+    - tests/billing/test_invoice.py::test_vat_per_line
+  pass_to_pass: full          # or a list of node IDs
+  reproduction:               # bugs only
+    command: pytest tests/billing/test_invoice.py::test_vat_per_line
+    observed_on_base: |       # the red output, recorded before the fix
+      FAILED ...::test_vat_per_line - assert 0 == 19
+  existing_tests_changed:     # tests that may change, each with its reason
+    - path: tests/billing/test_totals.py
+      reason: totals now include VAT per line
+  size: small                 # small, medium or large
+  diff_coverage_min: 90       # percent of changed lines covered
+```
+
+- `criteria_map` and `manual`: every criterion is in one of them. A
+  criterion in neither fails the readiness check (V1), and so does a test in
+  `criteria_map` that isn't collected (V2).
+- `fail_to_pass`: the new or changed tests that must fail or error on the
+  base (V3) and pass on the head (V4). A red caused only by an ImportError is
+  reported as weak.
+- `pass_to_pass`: `full` (the default) means every test that passed on the
+  base. The script always checks that full set (V5); a list names the tests
+  a reviewer should watch most.
+- `reproduction`: for a bug, the command that shows it and what it printed
+  on the base. A bug ticket without both fails V1.
+- `existing_tests_changed`: the only test files, conftest files or snapshots
+  whose changes are not flagged by the test-integrity check (V6); a
+  directory ends with `/`.
+- `size` and `diff_coverage_min`: how isolated the tests are (`small`: no
+  network or sleeps; `medium`: localhost only; `large`: anything), and the
+  share of changed lines the tests must cover.
+
+The script uses `fail_to_pass` and `existing_tests_changed` as it would
+`--fail-to-pass` and `--allow-changed`. A ticket without a tests block runs
+only V5 and V6.
+
+## Kinds
+
+`kind` says what the ticket must prove. Without `kind`, a ticket is read as
+before and stays valid, and so does a short ticket.
+
+| kind | must prove | requires | existing tests may change |
+|---|---|---|---|
+| feature | new behavior: tests red on base, green on head | `tests` with `criteria_map`, `fail_to_pass` | only those in `existing_tests_changed` |
+| bug | the bug, then its fix | the same, plus `reproduction` | only those in `existing_tests_changed` |
+| refactor | unchanged behavior: every test passing on base still passes | nothing more; `fail_to_pass` stays empty | no |
+| interface | the new contract (API, CLI, schema, file format) | nothing more; `criteria_map` and `fail_to_pass` advised | those for the old contract, listed |
+| env-upgrade | the same tests pass in the old and new environment | nothing more | no |
+| docs | the text says what the criteria say | nothing more | no |
+| test-only | the new tests pass and check real expected values | nothing more | only those listed |
 
 A design ticket (`kind: design`) adds `appetite`, `personas` and `tasks`;
 see the `design-track` skill.

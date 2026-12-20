@@ -127,6 +127,28 @@ class EditGuard(unittest.TestCase):
         (r.root / ".aegis" / "active-ticket").write_bytes("﻿T-001\n".encode("utf-8"))
         self.assertEqual(r.edit("docs/b.md")[0], 2)
 
+    def test_nested_tests_block_keeps_scope(self):
+        nested = TICKET + (
+            "acceptance_criteria:\n"
+            "  - id: AC1\n    text: Something works.\n"
+            "tests:\n"
+            "  criteria_map:\n    AC1: [tests/test_a.py::test_one]\n"
+            "  fail_to_pass:\n    - tests/test_a.py::test_one\n"
+            "  existing_tests_changed:\n"
+            "    - path: docs/b.md\n      reason: an old example\n"
+            "    - path: src/secret/key.py\n      reason: listed, but still must_not_touch\n"
+            "  size: small\n"
+        )
+        r = Repo(ticket=nested)
+        self.assertEqual(r.edit("src/app.py")[0], 0)
+        self.assertEqual(r.edit("docs/a.md")[0], 0)
+        code, err = r.edit("docs/b.md")
+        self.assertEqual(code, 2)
+        self.assertIn("allowed_areas", err)
+        code, err = r.edit("src/secret/key.py")
+        self.assertEqual(code, 2)
+        self.assertIn("must_not_touch", err)
+
 
 class StashGuard(unittest.TestCase):
     def test_stash_in_any_form(self):
