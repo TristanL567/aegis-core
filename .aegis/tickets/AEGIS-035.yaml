@@ -1,0 +1,34 @@
+id: AEGIS-035
+goal: AGENTS.md tells agents to declare a ticket's kind and tests block with write-ticket, and to run tools/aegis_testcheck.py themselves before handing the work to the validator.
+context: >
+  Epic AEGIS-E3 (merged in PR #15) added the tests and environment blocks to
+  the ticket format, per-criterion test guidance to write-ticket, the
+  standard-library script tools/aegis_testcheck.py (checks V1-V9, V12), and
+  validator rules for running it. AGENTS.md only gained the red-run and
+  "Don't bend tests" rules, so an agent reading it alone never learns to set
+  kind, fill the tests block, or run the check before validation. The human
+  asked to update the core markdown so agents use the skill and these tests.
+epic: null
+depends_on: []
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-035.yaml
+  - AGENTS.md
+must_not_touch:
+  - .claude/
+  - tools/
+  - .githooks/
+non_goals:
+  - Changing the skills, the script, or the validator's rules.
+  - The post-commit guard (AEGIS-034).
+acceptance_criteria:
+  - "Loop step 1 says that a feature, bug or env-upgrade ticket sets `kind` and, following write-ticket, a `tests` block that maps every criterion to a test or a manual reason (env-upgrade: an `environment` block)."
+  - "Before validation, the implementer runs `tools/aegis_testcheck.py --ticket <ID> --base <base>` with the repo's test Python and fixes every failing check; its output is not passed to the validator, which runs it itself."
+  - "AGENTS.md stays at most 1000 words (918 before)."
+verify:
+  - grep -q "aegis_testcheck.py --ticket" AGENTS.md
+  - grep -q "env-upgrade" AGENTS.md
+  - python -c "import sys; n=len(open('AGENTS.md',encoding='utf-8').read().split()); print(n); sys.exit(n>1000)"
+smoke: []
+manual_checks:
+  - Read the changed loop steps and check they say what you want agents to do.
