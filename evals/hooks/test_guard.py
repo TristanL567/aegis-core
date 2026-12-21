@@ -322,6 +322,11 @@ class RealGit(unittest.TestCase):
         self.assertFalse(self.active())
         self.assertEqual(self.sh("git commit -qm 'after the ticket'"), 0)  # no active ticket, no check
 
+    def test_post_commit_is_silent_without_the_guard(self):
+        shutil.rmtree(self.root / ".claude")
+        p = subprocess.run(["sh", ".githooks/post-commit"], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+
     def test_post_commit_not_during_rebase(self):
         self.approve()
         self.sh("git commit -qm '[T-001] Add'")
