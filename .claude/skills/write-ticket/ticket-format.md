@@ -21,7 +21,7 @@ must_not_touch:               # wins over allowed_areas
 non_goals:                    # adjacent work that is explicitly out of scope
   - ...
 acceptance_criteria:          # each one objectively checkable; plain strings
-  - id: AC1                   # are AC1, AC2, ... in order, or give {id, text}
+  - id: AC1                   # are AC1, AC2, ... in order, or give id and text
     text: ...
 tests:                        # the evidence; see "Tests block" below
   criteria_map:
@@ -51,10 +51,13 @@ verify: ['grep -q "href=\"/privacy\">Privacy<" templates/footer.html']
 
 ## Acceptance criteria and IDs
 
-A criterion is a plain string or an `{id, text}` mapping. Plain strings get
-the IDs `AC1`, `AC2`, ... by position; use one form per ticket, and give IDs
-when criteria may be reordered later. The `tests` block refers to criteria by
-these IDs.
+A criterion is a plain string or a mapping with `id` and `text`, written in
+the block form: `- id: AC1`, then `text: ...` on the next line. The ticket
+reader doesn't read a flow mapping (`{...}`, such as `- {id: AC1, text: ...}`),
+anywhere in a ticket: it is a setup error (exit 2) that names the line. Plain
+strings get the IDs `AC1`, `AC2`, ... by position; use one form per ticket,
+and give IDs when criteria may be reordered later. The `tests` block refers to
+criteria by these IDs.
 
 ## Tests block
 

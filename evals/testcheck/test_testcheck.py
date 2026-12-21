@@ -405,6 +405,30 @@ class TestCheck(unittest.TestCase):
                 self.assertIsInstance(t["allowed_areas"], list)
                 self.assertTrue(all(isinstance(c, (str, dict)) for c in t["acceptance_criteria"]))
 
+    def test_flow_mapping_is_a_setup_error_naming_its_line(self):
+        """A `{...}` mapping is refused by line, not read as a string that renumbers the criteria."""
+        self.fix()
+        cases = {
+            "list item": ("acceptance_criteria:\n  - {id: X1, text: plain words}\n", 4),
+            "plain value": ("context: {a: b}\nacceptance_criteria:\n  - add(2, 3) returns 5\n", 3),
+        }
+        for name, (body, line) in cases.items():
+            with self.subTest(name):
+                self.ticket(f"id: T-1\ngoal: add() adds.\n{body}"
+                            f"tests:\n  criteria_map:\n    X1: [{FIX_ID}]\n")
+                code, r, err = self.check("--ticket", "T-1")
+                self.assertEqual(code, 2, (err, r))
+                self.assertIn("T-1", r["error"])
+                self.assertIn(f"line {line}", r["error"])
+                self.assertIn("flow mapping", r["error"])
+                self.assertTrue(all(c["status"] == "not checked" for c in r["checks"].values()), r)
+        parse_yaml = load_script().parse_yaml  # in-process too, so coverage sees the reader
+        with self.assertRaisesRegex(ValueError, r"^line 2: flow mapping \{id: X1, text: a\} is not supported"):
+            parse_yaml("ac:\n  - {id: X1, text: a}\n")
+        with self.assertRaisesRegex(ValueError, r"^line 1: flow mapping"):
+            parse_yaml("context: {a: b}\n")
+        self.assertEqual(parse_yaml("a: {}\n"), {"a": {}})
+
     # --- V7 repeated runs, V8 size, V9 changed-line coverage ------------------------------
 
     def size_ticket(self, size, extra=""):

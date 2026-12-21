@@ -450,6 +450,8 @@ def scalar(s):
         return [scalar(v) for v in split_flow(s[1:-1])]
     if s == "{}":
         return {}
+    if s.startswith("{") and s.endswith("}"):
+        raise ValueError(f"flow mapping {s} is not supported; write it in the block form, one `key: value` per line")
     if len(s) >= 2 and s[0] == s[-1] == '"':
         return re.sub(r'\\(["\\])', r"\1", s[1:-1])
     if len(s) >= 2 and s[0] == s[-1] == "'":
@@ -500,11 +502,14 @@ def parse_yaml(text):
         if rest[:1] in (">", "|"):
             return block_text(indent, rest)
         if rest:  # a scalar, maybe continued on deeper lines
-            parts = [rest]
+            line, parts = pos, [rest]
             while pos < len(lines) and lines[pos][1] and lines[pos][0] > indent:
                 parts.append(lines[pos][1])
                 pos += 1
-            return scalar(" ".join(parts))
+            try:
+                return scalar(" ".join(parts))
+            except ValueError as exc:
+                raise ValueError(f"line {line}: {exc}")
         skip()
         if pos < len(lines) and (lines[pos][0] > indent or (lines[pos][0] == indent and is_item(lines[pos][1]))):
             return node(lines[pos][0])

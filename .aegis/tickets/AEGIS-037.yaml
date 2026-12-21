@@ -1,0 +1,54 @@
+id: AEGIS-037
+goal: tools/aegis_testcheck.py stops with a setup error naming the line when a ticket uses a YAML flow mapping, and ticket-format.md says only the block form is read.
+context: >
+  The standard-library ticket reader returned a flow mapping such as
+  `- {id: AC1, text: plain words}` as a string, so criteria were silently
+  renumbered AC1, AC2... and a ticket mapping its own IDs failed V1 with a
+  misleading "in neither criteria_map nor manual". Raising is the smaller fix
+  of the two offered (parsing flow mappings needs quote handling inside
+  values); every repo ticket uses the block form and keeps parsing.
+kind: bug
+epic: null
+depends_on: []
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-037.yaml
+  - tools/aegis_testcheck.py
+  - evals/testcheck/test_testcheck.py
+  - .claude/skills/write-ticket/ticket-format.md
+non_goals:
+  - Parsing flow mappings, or any other YAML the reader doesn't support yet.
+  - Changing other checks, the validator, or existing tickets.
+acceptance_criteria:
+  - id: AC1
+    text: "A ticket with a flow mapping as a list item (`- {id: X1, text: plain words}`) or as a plain value (`context: {a: b}`) makes `--ticket` exit 2 with an error naming the ticket, the flow mapping and its line number; `{}` still reads as an empty mapping."
+  - id: AC2
+    text: Every ticket in .aegis/tickets/ still parses.
+  - id: AC3
+    text: "ticket-format.md says a criterion with an ID is written in the block form (`- id:` then `text:`) and that a flow mapping `{...}` is a setup error."
+tests:
+  criteria_map:
+    AC1: [evals/testcheck/test_testcheck.py::TestCheck::test_flow_mapping_is_a_setup_error_naming_its_line]
+    AC2: [evals/testcheck/test_testcheck.py::TestCheck::test_every_repo_ticket_parses]
+  manual:
+    AC3: a docs sentence; the validator reads it
+  fail_to_pass:
+    - evals/testcheck/test_testcheck.py::TestCheck::test_flow_mapping_is_a_setup_error_naming_its_line
+  pass_to_pass: full
+  reproduction:
+    command: uv run --no-project --with pytest --with coverage --with diff-cover python -m pytest evals/testcheck/test_testcheck.py -k flow_mapping
+    observed_on_base: |
+      SUBFAILED[list item] ...::test_flow_mapping_is_a_setup_error_naming_its_line
+        AssertionError: 1 != 2 : V1 fail: 'AC1 is in neither criteria_map nor manual'
+      SUBFAILED[plain value] ...::test_flow_mapping_is_a_setup_error_naming_its_line
+        AssertionError: 1 != 2 : V1 fail: 'AC1 is in neither criteria_map nor manual'
+      2 failed, 1 passed, 39 deselected in 60.67s
+  existing_tests_changed:
+    - path: evals/testcheck/test_testcheck.py
+      reason: adds one test to TestCheck, whose class-level skipUnless(git) V6 reads as a new skip
+  size: large
+verify:
+  - uv run --no-project --with pytest --with coverage --with diff-cover python evals/testcheck/test_testcheck.py
+  - grep -q "flow mapping" .claude/skills/write-ticket/ticket-format.md
+smoke: []
+manual_checks: []
