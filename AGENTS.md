@@ -13,13 +13,18 @@ and follow them.
    `.claude/skills/write-ticket/ticket-format.md`. Save it as
    `.aegis/tickets/<ID>.yaml`, write `<ID>` to `.aegis/active-ticket`, and
    note files already modified. A change you can state in one sentence gets a
-   short ticket. If `human_gates` has `ticket`, show it and wait for approval
-   before saving it.
+   short ticket. A feature, bug or env-upgrade sets `kind` and a `tests`
+   block that maps every criterion to a test or a manual reason (an
+   env-upgrade: an `environment` block). If `human_gates` has `ticket`, show
+   it and wait for approval before saving it.
 2. **Worktree.** Work on branch `aegis/<ID>` in its own worktree, branched
    from `aegis/<EPIC>` in an epic, else from the default branch. Where each
    run is already its own container (CI, a cloud session), that is the
    worktree.
-3. **Implement** inside the ticket's scope, by the rules below.
+3. **Implement** inside the ticket's scope, by the rules below. If the
+   ticket has a `tests` or `environment` block, run
+   `tools/aegis_testcheck.py --ticket <ID> --base <base>` with the repo's
+   test Python (e.g. `uv run python`) and fix every failing check.
 4. **Validate** without asking: a fresh subagent that didn't write the code
    follows `.claude/skills/validate/SKILL.md`. Give it the ticket ID,
    worktree, base ref, the originating request and the already-modified
