@@ -1,0 +1,37 @@
+id: AEGIS-028
+goal: The validator runs aegis_testcheck.py on every ticket with a tests block, reports its result in a Tests section, and judges whether each new test checks a real expected value; implementers record the red run first and stop rather than edit a test that looks wrong.
+context: >
+  Third ticket of epic AEGIS-E3. Mechanical checks give the same answer on
+  every run, so the validator's own judgment is kept for oracle quality:
+  whether a test asserts the criterion's expected value or a value copied
+  from current output. Research (ImpossibleBench) found a "stop if the tests
+  look wrong" instruction cut agents' test gaming from 93% to 1% of
+  conflicting tasks. The verdict format must stay readable by the existing
+  SubagentStop hook, which reads only the first two lines.
+epic: AEGIS-E3
+depends_on: [AEGIS-027]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-028.yaml
+  - .claude/skills/validate/SKILL.md
+  - AGENTS.md
+must_not_touch:
+  - .claude/hooks/
+  - .githooks/
+  - tools/
+non_goals:
+  - Changing the script's checks.
+  - Requiring a tests block on short, docs or older tickets.
+acceptance_criteria:
+  - "validate/SKILL.md: for a ticket with a tests block, or of kind feature or bug, the validator runs `python tools/aegis_testcheck.py --ticket <ID> --base <base> --json <tmp file outside the repo>`; a failing check is blocking, a not-checked one is listed under Not checked, and a feature or bug ticket without a tests block is FIXES_REQUIRED. For a refactor, any test change is blocking."
+  - "validate/SKILL.md adds an oracle review: every new test must assert the expected value from its criterion's example; a test whose only oracle is a value copied from current output, or an inequality with the buggy value, is FIXES_REQUIRED. Tests for impossible states and test style stay non-blocking."
+  - "The validator's output gains a `Tests:` section after `Criteria:` with one line per check; the `Ticket:` and `VERDICT:` lines stay first, so evals/hooks tests for the verdict hook still pass unchanged."
+  - "AGENTS.md: before implementing a feature or bug, the implementer runs the new tests on the unchanged code and records the red output (for a bug in reproduction.observed_on_base); if a test or criterion looks wrong, they stop and say so instead of changing the test to pass. AGENTS.md grows by at most 80 words."
+verify:
+  - grep -q "aegis_testcheck.py" .claude/skills/validate/SKILL.md
+  - grep -q "Tests:" .claude/skills/validate/SKILL.md
+  - python evals/hooks/test_guard.py
+  - python -c "import sys; n=len(open('AGENTS.md',encoding='utf-8').read().split()); print(n); sys.exit(n>950)"
+smoke: []
+manual_checks:
+  - In the next feature or bug ticket, read the validator's Tests section and check that it matches what you see in the diff.

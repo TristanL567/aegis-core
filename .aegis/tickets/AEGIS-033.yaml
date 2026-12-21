@@ -1,0 +1,37 @@
+id: AEGIS-033
+goal: aegis_testcheck.py stops with a setup error on a malformed tests block, lets medium tests sleep, never passes V12 vacuously or on an unread lock format, and checks V6 on the trees before any test runs.
+context: >
+  Follow-up to epic AEGIS-E3 (validated 2026-12-21): its validators left six
+  non-blocking findings in tools/aegis_testcheck.py and validate/SKILL.md.
+  Each is a place where the script reports a pass, a crash or a block that
+  doesn't match ticket-format.md or Google's test-size model. The script
+  stays standard-library only and never installs anything.
+epic: null
+depends_on: []
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-033.yaml
+  - tools/aegis_testcheck.py
+  - evals/testcheck/
+  - .claude/skills/write-ticket/ticket-format.md
+  - .claude/skills/validate/SKILL.md
+must_not_touch:
+  - .claude/hooks/
+  - .githooks/
+  - AGENTS.md
+non_goals:
+  - Reading more lock formats (poetry.lock, Pipfile.lock, pdm.lock); they are reported as not checked.
+  - New checks, or changing V1-V5, V7, V9 behavior beyond the findings below.
+  - Validating ticket fields outside the tests block.
+acceptance_criteria:
+  - "A ticket whose tests.criteria_map or tests.manual is a list, or whose tests.existing_tests_changed has an entry without path, makes the script exit 2 with an error naming the field, before any test runs, instead of a traceback and exit 1."
+  - "V8 with size medium no longer blocks time.sleep; a medium fail_to_pass test that sleeps and connects to localhost passes V8. Size small still blocks both."
+  - "V12 fails when no test passes on base under base_python, saying so, and its details list the collection errors of the base_python and head_python runs."
+  - "V12 reads environment.lock only when it is named uv.lock or is a requirements file (.txt or .in); any other name is reported as lock not checked, and V12 is then not checked unless parity fails it."
+  - "V6 compares the base and head trees as copied, before any pytest run, so a file a test writes during its run (for example under __snapshots__/) is not flagged."
+  - "validate/SKILL.md says an env-upgrade ticket without an environment block is FIXES_REQUIRED even though the script exits 2 for it; ticket-format.md and the script's docstring describe the new medium, V12 and setup-error behavior."
+verify:
+  - uv run --no-project --with pytest --with coverage --with diff-cover python evals/testcheck/test_testcheck.py
+  - python evals/hooks/test_guard.py
+smoke: []
+manual_checks: []

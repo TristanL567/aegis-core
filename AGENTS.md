@@ -73,6 +73,11 @@ pushing, never `git stash`; stop everything you started, also on failure.
 - **Ask, don't guess** when intent, a domain term or a boundary is unclear.
 - **A behavior change starts with a check that fails before it:** a test, a
   reproduction or recorded output. If none is feasible, say why first.
+  For a feature or bug, run the ticket's new tests on the unchanged code
+  first and record the red output (for a bug, in
+  `reproduction.observed_on_base`).
+- **Don't bend tests.** If a test or criterion looks wrong, stop and say so;
+  never change the test to make it pass.
 - **Smallest diff** that meets the criteria: no speculative code, unrelated
   refactors, formatting sweeps or dependency changes the ticket doesn't own.
   Add an abstraction only when it removes real complexity now, and say why.

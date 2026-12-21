@@ -13,6 +13,7 @@ from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[2]
 SCRIPT = CORE / "tools" / "install_hooks.py"
+TESTCHECK = CORE / "tools" / "aegis_testcheck.py"
 TICKET = "id: T-001\nallowed_areas:\n  - src/\n  - .aegis/tickets/T-001.yaml\nmust_not_touch: []\n"
 
 
@@ -144,6 +145,37 @@ class Install(unittest.TestCase):
         code, out = self.install()
         self.assertEqual(old.read_bytes(), (CORE / ".claude" / "hooks" / "aegis_guard.py").read_bytes())
         self.assertIn("updated", out)
+
+    def test_testcheck_added_when_missing(self):
+        code, out = self.install("--dry-run")
+        self.assertIn("would tools/aegis_testcheck.py: added", out)
+        self.assertFalse((self.repo / "tools" / "aegis_testcheck.py").exists())
+        code, out = self.install()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.repo / "tools" / "aegis_testcheck.py").read_bytes(), TESTCHECK.read_bytes())
+        self.assertIn("tools/aegis_testcheck.py: added", out)
+        code, out = self.install()
+        self.assertIn("tools/aegis_testcheck.py: up to date", out)
+
+    def test_testcheck_older_aegis_version_is_updated(self):
+        old = self.repo / "tools" / "aegis_testcheck.py"
+        old.parent.mkdir()
+        old.write_text('"""AEGIS testcheck: compares a branch with its base in a pytest project.\n\nOlder."""\n')
+        code, out = self.install("--dry-run")
+        self.assertIn("would tools/aegis_testcheck.py: updated", out)
+        code, out = self.install()
+        self.assertEqual(old.read_bytes(), TESTCHECK.read_bytes())
+        self.assertIn("tools/aegis_testcheck.py: updated", out)
+
+    def test_repos_own_testcheck_is_kept(self):
+        own = self.repo / "tools" / "aegis_testcheck.py"
+        own.parent.mkdir()
+        own.write_text('"""Our own test check, not AEGIS\'s."""\nprint("ours")\n')
+        before = own.read_bytes()
+        code, out = self.install()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(own.read_bytes(), before)
+        self.assertIn("tools/aegis_testcheck.py: kept the repo's own file of the same name", out)
 
     def test_repos_own_githooks_commit_msg_is_kept(self):
         own = "#!/bin/sh\n# the team's own message check\nexit 0\n"

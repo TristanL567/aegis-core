@@ -1,0 +1,41 @@
+id: AEGIS-027
+goal: A ticket can declare a kind, criterion IDs and a tests block, write-ticket fills them in with an example and a test per criterion, and aegis_testcheck.py reads them with --ticket.
+context: >
+  Second ticket of epic AEGIS-E3. The report's tests block makes a ticket's
+  evidence declarable: which tests must go from red to green, which existing
+  tests may change, and which test covers each criterion. Example Mapping
+  turns each criterion into a concrete example, and a criterion without one
+  is a question for the human, which matches AEGIS's "ask, don't guess".
+  Existing and short tickets must stay valid, and the guard hook must still
+  read allowed_areas and must_not_touch from a ticket that has a tests block.
+epic: AEGIS-E3
+depends_on: [AEGIS-026]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-027.yaml
+  - .claude/skills/write-ticket/
+  - tools/aegis_testcheck.py
+  - evals/testcheck/
+  - evals/hooks/test_guard.py
+must_not_touch:
+  - .claude/hooks/
+  - .claude/skills/validate/
+  - AGENTS.md
+non_goals:
+  - Making the validator run the script (AEGIS-028).
+  - The environment block of env-upgrade tickets (AEGIS-030).
+  - Rewriting existing tickets.
+acceptance_criteria:
+  - "ticket-format.md documents `kind` (feature, bug, refactor, interface, env-upgrade, docs, test-only), acceptance criteria as plain strings or {id, text} (plain strings count as AC1, AC2 in order), and a `tests` block with criteria_map, fail_to_pass, pass_to_pass (full or a list), reproduction (bugs: command and observed_on_base), existing_tests_changed (path and reason), size and diff_coverage_min. It says which fields each kind requires, and that short tickets and tickets without kind stay valid."
+  - "write-ticket/SKILL.md tells the drafter to give every criterion one concrete input and expected output and a test in criteria_map, or a stated manual reason, and to ask the human about any criterion that has neither; it includes the per-kind table (what each kind must prove, and whether existing tests may change)."
+  - "aegis_testcheck.py --ticket <ID> reads .aegis/tickets/<ID>.yaml with the standard library only and takes fail_to_pass and existing_tests_changed from it as --fail-to-pass and --allow-changed. A ticket with no tests block runs V5 and V6 only. A criteria_map entry naming an ID that isn't collected fails V2. A bug ticket without reproduction, or a criterion that is in neither criteria_map nor a manual entry, fails a new V1 readiness check."
+  - "python evals/hooks/test_guard.py has a test showing that the edit guard still enforces allowed_areas and must_not_touch for a ticket with a nested tests block after them."
+  - "python evals/testcheck/test_testcheck.py covers --ticket with a full tests block, a plain-string-criteria ticket, a ticket without a tests block, and each V1 failure."
+verify:
+  - uv run --no-project --with pytest python evals/testcheck/test_testcheck.py
+  - python evals/hooks/test_guard.py
+  - grep -q "criteria_map" .claude/skills/write-ticket/ticket-format.md
+  - grep -q "criteria_map" .claude/skills/write-ticket/SKILL.md
+smoke: []
+manual_checks:
+  - Read the new tests block section of ticket-format.md.

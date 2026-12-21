@@ -40,6 +40,19 @@ started. Work only inside that worktree.
    `allowed_areas` and no `must_not_touch` entry; `must_not_touch` wins.
 5. **Run every `verify` command** in the worktree and record each result.
    Don't reuse output the implementer reported.
+   **Run the test check** when the ticket has a `tests` block or is of kind
+   `feature`, `bug` or `env-upgrade`: `<test python> tools/aegis_testcheck.py
+   --ticket <ID> --base <base> --json <tmp file outside the repo>`, started
+   with the Python the repo runs its tests with (for example `uv run python`).
+   Report every check the script emits (V1 to V9, and V12 for env-upgrade)
+   under `Tests:`. A `fail` is blocking; list a `not checked` one under
+   "Not checked"; a weak red (V3) is a non-blocking finding. Exit 2 is a
+   setup error, such as a Python without pytest: `BLOCKED`, unless the
+   change caused it. A feature or bug ticket without a `tests` block is
+   `FIXES_REQUIRED`, and so is an env-upgrade ticket without an
+   `environment` block, even though the script exits 2 for it.
+   For kind `refactor`, any change to a test, conftest or snapshot is
+   blocking, listed or not.
 6. **Run the `smoke` steps**, if any, in an environment private to the
    ticket: a free port, a per-ticket database, schema, or throwaway instance,
    and dependencies installed inside the worktree. Never touch shared data.
@@ -54,6 +67,11 @@ started. Work only inside that worktree.
    - security: secrets, injection, authorization, unvalidated input;
    - for data or model code: leakage, lookahead, or train/test contamination;
    - a behavior change comes with a test that would fail without it;
+   - oracles: every new test asserts the expected value from its
+     criterion's example. A test whose only oracle is a value copied from
+     the current output, or an inequality with the buggy value
+     (`!= old`), is blocking. Missing tests for impossible states and test
+     style are non-blocking;
    - no unrelated refactors, formatting churn, dead code, or abstraction the
      ticket doesn't need.
 
@@ -129,6 +147,8 @@ Smoke:
   <step> -> pass | fail (<what happened>); or "none"
 Criteria:
   <criterion> -> met | unmet: <evidence>
+Tests:
+  <check, V1 to V9 or V12> -> pass | fail | not checked (<key detail>), one per line; or "none"
 Findings:
   F1 [blocking] <file:line>: <problem>. Fix: <what would fix it>
   F2 [non-blocking] ...
