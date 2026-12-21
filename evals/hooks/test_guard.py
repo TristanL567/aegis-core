@@ -338,6 +338,120 @@ class RealGit(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("git"), "git not installed")
+class Ci(unittest.TestCase):
+    """`aegis_guard.py ci <base>` on real commits, as the GitHub workflow runs it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+        self.commit("base, before AEGIS", "README.md")
+        self.git("switch", "-qc", "work")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        p = subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def commit(self, subject, *paths, ticket=None):
+        for rel in paths:
+            f = self.root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(os.urandom(4).hex())
+        if ticket:
+            f = self.root / ".aegis" / "tickets" / "T-001.yaml"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(ticket)
+        self.git("add", "-A")
+        self.git("commit", "-qm", subject)
+        return self.git("rev-parse", "--short", "HEAD")
+
+    def ci(self, base="main"):
+        p = subprocess.run([sys.executable, str(GUARD), "ci", base], cwd=self.root, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout + p.stderr
+
+    def assertRefused(self, *parts):
+        code, out = self.ci()
+        self.assertEqual(code, 1, out)
+        for part in parts:
+            self.assertIn(part, out)
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(self.ci()[0], 0)
+
+    def test_scope_subject_and_ticket(self):
+        self.commit("[T-001] Add", "src/a.py", "docs/a.md", ticket=TICKET)
+        self.assertEqual(self.ci()[0], 0)
+        self.assertRefused(self.commit("[T-001] Wide", "src/b.py", "other/b.py"), "other/b.py", "allowed_areas")
+        self.assertRefused(self.commit("[T-001] Secret", "src/secret/k"), "src/secret/k", "must_not_touch")
+        self.assertRefused(self.commit("No ticket named", "src/b.py"), "[<ID>]")
+        self.assertRefused(self.commit("[T-404] Unknown", "src/b.py"), "T-404")
+        self.git("mv", "docs/a.md", "src/a.md")  # a move out of an allowed place stays in scope
+        self.commit("[T-001] Move")
+        self.assertEqual(self.ci()[0], 0)
+        self.git("mv", "README.md", "src/README.md")  # a move also changes the place it leaves
+        self.assertRefused(self.commit("[T-001] Move in"), "README.md")
+
+    def test_epic_commits_only_plan(self):
+        epic = ".aegis/epics/T-E1.yaml"
+        self.commit("[T-E1] Plan", epic, ticket=TICKET)
+        self.assertEqual(self.ci()[0], 0)
+        self.assertRefused(self.commit("[T-E1] Code", "src/b.py"), "src/b.py", ".aegis/epics/")
+
+    def test_wip_commit_fails(self):
+        self.commit("[T-001] Add", "src/a.py", ticket=TICKET)
+        for subject in ("[T-001] WIP more", "[T-001]  wip more"):
+            self.assertRefused(self.commit(subject, "src/b.py"), "WIP")
+
+    def test_merge_is_judged_by_what_it_adds(self):
+        self.commit("[T-001] Add", "src/a.py", ticket=TICKET)
+        self.git("switch", "-q", "main")
+        self.commit("on main meanwhile", "README.md")
+        self.git("switch", "-q", "work")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(self.ci("main~1")[0], 1, "the commit from main is in this range")
+        self.assertEqual(self.ci()[0], 0)
+        (self.root / "other").write_text("smuggled")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--amend", "--no-edit")
+        code, out = self.ci()
+        self.assertEqual(code, 1, out)
+        self.assertIn("other", out)
+
+    def test_unreadable_base_fails(self):
+        self.commit("not a ticket", "src/a.py")
+        for base in ("no-such-ref", "", "--all"):  # unlike the hooks, CI never fails open
+            code, out = self.ci(base)
+            self.assertEqual(code, 1, out)
+            self.assertIn("base", out)
+
+    def test_unreadable_paths_fail(self):
+        for listed in ("must_not_touch: [docs/,\n  src/secret/]", "must_not_touch: src/secret/",
+                       "must_not_touch:\n  - >\n    src/secret/", '"must_not_touch": [src/secret/]',
+                       "must_not_touch: [src/secret/]\nmust_not_touch: []"):
+            ticket = TICKET.replace("must_not_touch:\n  - src/secret/", listed)
+            self.assertNotEqual(ticket, TICKET)
+            self.assertRefused(self.commit("[T-001] Hide", "src/secret/k", ticket=ticket), "must_not_touch")
+
+    def test_hidden_submodule_and_odd_subject(self):
+        self.commit("[T-001] Add", "src/a.py", ticket=TICKET.replace("  - docs/a.md", "  - docs/a.md\n  - .gitmodules"))
+        (self.root / ".gitmodules").write_text('[submodule "m"]\n\tpath = other/m\n\turl = ./m\n\tignore = all\n')
+        self.git("add", ".gitmodules")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.git('rev-parse', 'HEAD')},other/m")
+        self.git("commit", "-qm", "[T-001] Hide a submodule")
+        self.assertRefused("other/m")
+        self.commit("[T-001] odd\u2028::error::\rsubject", "src/b.py")
+        code, out = self.ci()
+        self.assertEqual(code, 0, out)
+        self.assertNotRegex(out, "(?m)^::error")
+
+
+@unittest.skipUnless(shutil.which("git"), "git not installed")
 class Executable(unittest.TestCase):
     def test_git_hooks_are_committed_executable(self):
         """Git on Unix skips hooks without the executable bit."""

@@ -13,9 +13,12 @@ Git's own hook, .githooks/commit-msg, passes the message file:
 And .githooks/post-commit:
   post-commit    after a commit whose subject starts with `[<active ID>] ` and isn't
                  WIP, clears .aegis/active-ticket; not while a rebase replays commits.
+And the GitHub workflow, .github/workflows/aegis.yml:
+  ci <base>      every commit after <base> names its ticket and stays in its scope.
 
 Exit 2 blocks and shows stderr. Anything unexpected fails open (exit 0) with a
-warning, so a broken guard never stops work.
+warning, so a broken guard never stops work. `ci` is the exception: any problem
+or error exits 1, so it never passes unchecked.
 """
 import datetime
 import json
@@ -367,6 +370,80 @@ def post_commit():
     print(f"AEGIS: {tid} is committed; cleared .aegis/active-ticket", file=sys.stderr)
 
 
+def unread_paths(text):
+    """Why the guard can't be sure of a ticket's lists of paths; it reads only simple YAML."""
+    for key in ("allowed_areas", "must_not_touch"):
+        found = re.findall(rf"(?m)^\s*[\"']?{key}[\"']?\s*:.*$", text)
+        plain = [re.sub(r"\s+#.*$", "", f).rstrip() for f in found if f.startswith(f"{key}:")]
+        items = parse_ticket(text).get(key, [])
+        if (len(found) > 1 or len(plain) != len(found)
+                or any(not re.fullmatch(rf"{key}:\s*(\[[^\[\]]*\])?", f) for f in plain)
+                or any(re.match(r"[>|&*!{\[]", item) for item in items)):
+            return f"can't read {key}; write it once, as [a, b] on one line or as a list of - items"
+    return None
+
+
+def ci(base):
+    """Check each commit after base against its ticket, as that commit has it."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=True).stdout
+
+    def problems_of(sha, parents, subject):
+        # Without rename detection a move shows both the path it leaves and the one it makes.
+        # A submodule counts even where the commit's own .gitmodules says to ignore it.
+        names = ["--name-only", "--no-renames", "--ignore-submodules=none", "-z"]
+        if len(parents) > 2:
+            return ["it merges more than two parents"]
+        if len(parents) == 2:  # only what it changes beyond merging its parents
+            paths = git("show", "--remerge-diff", "--format=", *names, sha)
+        else:
+            paths = git("diff-tree", "--root", "--no-commit-id", "-r", *names, sha)
+        paths = [p for p in paths.split("\0") if p]
+        if len(parents) == 2 and not paths:
+            return []
+        m = re.match(r"\[([A-Z0-9-]+)\] (.*)", subject)
+        if not m:
+            changed = f"; it changes {', '.join(paths)} beyond merging its parents" if len(parents) == 2 else ""
+            return [f"the subject doesn't start with [<ID>]{changed}"]
+        tid = m.group(1)
+        if re.match(r"\s*WIP\b", m.group(2), re.I):
+            return ["a WIP commit; squash it into the ticket's commit before pushing"]
+        plans = git("ls-tree", "-r", "-z", "--full-tree", "--name-only", sha, "--", ".aegis/").split("\0")
+        if f".aegis/tickets/{tid}.yaml" in plans:
+            text = git("show", f"{sha}:.aegis/tickets/{tid}.yaml")
+            if unread_paths(text):
+                return [f".aegis/tickets/{tid}.yaml: {unread_paths(text)}"]
+            t = parse_ticket(text)
+            allowed, where = t.get("allowed_areas") or [], f"the allowed_areas of {tid}"
+        elif f".aegis/epics/{tid}.yaml" in plans:
+            t, allowed = {}, [".aegis/epics/", ".aegis/tickets/"]
+            where = f"{' and '.join(allowed)}, all that a commit for epic {tid} may change"
+        else:
+            return [f"{tid} has no .aegis/tickets/{tid}.yaml and no .aegis/epics/{tid}.yaml"]
+        return ([f"{p} is in must_not_touch of {tid}" for p in paths if matches(p, t.get("must_not_touch") or [])]
+                + [f"{p} is outside {where}" for p in paths if not matches(p, allowed)])
+
+    def say(prefix, text):  # on one line, so no path or subject can start a line of its own
+        print(prefix + " ".join(text.split()))
+
+    try:
+        start = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip()
+        log = [c for c in git("log", "-z", "--reverse", "--format=%H|%h|%P|%s", f"{start}..HEAD").split("\0") if c]
+        failed = False
+        for sha, short, parents, subject in (c.split("|", 3) for c in log):
+            problems = problems_of(sha, parents.split(), subject)
+            failed = failed or bool(problems)
+            say("FAIL " if problems else "ok   ", f"{short} {subject}")
+            for problem in problems:
+                say("       ", problem)
+    except subprocess.CalledProcessError as exc:
+        print(f"AEGIS ci: can't check the commits after base {base!r}: {exc.stderr.strip()}")
+        return 1
+    print(f"AEGIS ci: {len(log)} commit(s) after {base} checked, {'problems found' if failed else 'all in scope'}")
+    return 1 if failed else 0
+
+
 def strings_in(value):
     if isinstance(value, str):
         yield value
@@ -424,6 +501,10 @@ def record_verdict(data):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "ci":
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.exit(ci(sys.argv[2]))
     if mode in ("commit-msg", "post-commit"):
         try:
             commit_msg(sys.argv[2]) if mode == "commit-msg" else post_commit()

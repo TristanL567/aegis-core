@@ -26,9 +26,9 @@ non_goals:
   - Proving the validator's verdict in CI.
   - Deploy or release workflows.
 acceptance_criteria:
-  - "aegis_guard.py ci <base> fails, naming commit and path, when a non-merge commit between base and HEAD has no [ID] subject, names an ID with no ticket or epic file, or changes a file outside its ticket's allowed_areas or inside must_not_touch; a commit with an epic's ID may change only .aegis/epics/ and .aegis/tickets/. Otherwise it passes."
+  - "aegis_guard.py ci <base> fails, naming commit and path, when a commit between base and HEAD has no [ID] subject, names an ID with no ticket or epic file, or changes a file outside its ticket's allowed_areas or inside must_not_touch; a commit with an epic's ID may change only .aegis/epics/ and .aegis/tickets/. A merge commit is judged only by what it changes beyond merging its parents. It also fails when it can't read the base or either list of paths. Otherwise it passes."
   - "A WIP commit in the range fails the check, since WIP is squashed before pushing."
-  - "The workflow runs on pull_request with contents: read only and no secrets, checks out full history, and runs the checker from the base branch when the base has it, so a pull request can't loosen its own check."
+  - "The workflow runs on pull_request with contents: read only and no secrets, checks out full history, and runs the checker from the base branch when the base has it, so an edited checker doesn't judge itself. GitHub takes the workflow file itself from the pull request; a comment in it says so."
   - "tools/ci/aegis.yml is the template for connected repos: an aegis job that needs only Python, and a tests job that fails with a clear message until the repo's own install and test commands are filled in."
   - "The installer copies the template to .github/workflows/aegis.yml when it is missing, never overwrites an existing one, and says in its report that the test commands must be filled in."
   - "aegis-core's own workflow runs the hooks, install, plugin and testcheck suites, and passes on this ticket's pull request."

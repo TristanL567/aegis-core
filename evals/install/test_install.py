@@ -146,6 +146,23 @@ class Install(unittest.TestCase):
         self.assertEqual(old.read_bytes(), (CORE / ".claude" / "hooks" / "aegis_guard.py").read_bytes())
         self.assertIn("updated", out)
 
+    def test_workflow_is_copied_once(self):
+        template = (CORE / "tools" / "ci" / "aegis.yml").read_bytes()
+        workflow = self.repo / ".github" / "workflows" / "aegis.yml"
+        code, out = self.install()
+        self.assertEqual((code, workflow.read_bytes()), (0, template), out)
+        self.assertIn("test commands", out)
+        workflow.write_text("filled in\n")
+        code, out = self.install()
+        self.assertEqual((code, workflow.read_text()), (0, "filled in\n"), out)
+        self.assertIn(".github/workflows/aegis.yml: kept", out)
+
+    def test_core_workflow_has_the_templates_aegis_job(self):
+        parts = [(CORE / p).read_text(encoding="utf-8").partition("\n  tests:")
+                 for p in ("tools/ci/aegis.yml", ".github/workflows/aegis.yml")]
+        self.assertTrue(all(p[1] for p in parts))
+        self.assertEqual(parts[0][0], parts[1][0])
+
     def test_testcheck_added_when_missing(self):
         code, out = self.install("--dry-run")
         self.assertIn("would tools/aegis_testcheck.py: added", out)
