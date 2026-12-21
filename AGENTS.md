@@ -9,7 +9,9 @@ and follow them.
 
 ## The loop
 
-1. **Ticket.** Draft it with `write-ticket`; the format is in
+1. **Ticket.** First read the repo's docs: the rules outside this
+   block, README, architecture docs, `DESIGN.md`. Draft the ticket with
+   `write-ticket`; the format is in
    `.claude/skills/write-ticket/ticket-format.md`. Save it as
    `.aegis/tickets/<ID>.yaml`, write `<ID>` to `.aegis/active-ticket`, and
    note files already modified. A change you can state in one sentence gets a
@@ -22,9 +24,12 @@ and follow them.
    run is already its own container (CI, a cloud session), that is the
    worktree.
 3. **Implement** inside the ticket's scope, by the rules below. If the
-   ticket has a `tests` or `environment` block, run
-   `tools/aegis_testcheck.py --ticket <ID> --base <base>` with the repo's
-   test Python (e.g. `uv run python`) and fix every failing check.
+   ticket has a `tests` or `environment` block and this is a pytest repo
+   (see `ticket-format.md`), run `tools/aegis_testcheck.py --ticket <ID>
+   --base <base>` with the repo's test Python (e.g. `uv run python`) and
+   fix every failing check; exit 2 means the check could not run: fix the
+   setup, or stop and say why. Elsewhere the ticket's `verify` commands run
+   the mapped tests.
 4. **Validate** without asking: a fresh subagent that didn't write the code
    follows `.claude/skills/validate/SKILL.md`. Give it the ticket ID,
    worktree, base ref, the originating request and the already-modified
@@ -82,13 +87,16 @@ pushing, never `git stash`; stop everything you started, also on failure.
   first and record the red output (for a bug, in
   `reproduction.observed_on_base`).
 - **Don't bend tests.** If a test or criterion looks wrong, stop and say so;
-  never change the test to make it pass.
+  never change the test to make it pass. A refactor changes no tests,
+  conftest or snapshots.
 - **Smallest diff** that meets the criteria: no speculative code, unrelated
   refactors, formatting sweeps or dependency changes the ticket doesn't own.
   Add an abstraction only when it removes real complexity now, and say why.
 - **The validator is blocking.** Never report done without `APPROVED` or the
   human's explicit override, reported as an override. Never say a check
   passed unless you saw it pass; name every check you skipped.
+- **Docs stay current.** A ticket that changes what the repo's docs describe
+  updates them, inside its `allowed_areas`.
 - Leave unrelated changes alone: don't stage, revert or stash them.
 
 ## Hooks
@@ -118,6 +126,7 @@ Validator:    APPROVED | OVERRIDDEN (<finding>, approved by the human because <r
 Gates:        <gates that stopped for the human>; or "none"
 Changed:      <path>: <one-line purpose>, one per line
 Verified:     <command> -> <result>, one per line
+Tests:        <each check -> its result>; "none"; or "not applicable"
 Not verified: <check>: <why skipped>, <remaining risk>; or "none"
 Manual:       <manual_checks left for the human>; or "none"
 Notes:        <abstractions added and why, follow-up tickets, risks>

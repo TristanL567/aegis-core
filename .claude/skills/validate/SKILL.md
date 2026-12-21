@@ -41,15 +41,21 @@ started. Work only inside that worktree.
 5. **Run every `verify` command** in the worktree and record each result.
    Don't reuse output the implementer reported.
    **Run the test check** when the ticket has a `tests` block or is of kind
-   `feature`, `bug` or `env-upgrade`: `<test python> tools/aegis_testcheck.py
+   `feature`, `bug` or `env-upgrade`, and the repo is a pytest repo: pytest
+   is configured in `pyproject.toml`, `pytest.ini`, `setup.cfg` or
+   `tox.ini`, or the repo has a `conftest.py`. In any other repo don't run
+   it; report `Tests: not applicable (not a pytest repo)`, neither
+   `FIXES_REQUIRED` nor `BLOCKED` for that, and check by reading that the
+   `tests` block maps every criterion and the `verify` commands run those
+   tests. In a pytest repo: `<test python> tools/aegis_testcheck.py
    --ticket <ID> --base <base> --json <tmp file outside the repo>`, started
    with the Python the repo runs its tests with (for example `uv run python`).
    Report every check the script emits (V1 to V9, and V12 for env-upgrade)
    under `Tests:`. A `fail` is blocking; list a `not checked` one under
    "Not checked"; a weak red (V3) is a non-blocking finding. Exit 2 is a
    setup error, such as a Python without pytest: `BLOCKED`, unless the
-   change caused it. A feature or bug ticket without a `tests` block is
-   `FIXES_REQUIRED`, and so is an env-upgrade ticket without an
+   change caused it. In any repo, a feature or bug ticket without a `tests`
+   block is `FIXES_REQUIRED`, and so is an env-upgrade ticket without an
    `environment` block, even though the script exits 2 for it.
    For kind `refactor`, any change to a test, conftest or snapshot is
    blocking, listed or not.
@@ -148,7 +154,7 @@ Smoke:
 Criteria:
   <criterion> -> met | unmet: <evidence>
 Tests:
-  <check, V1 to V9 or V12> -> pass | fail | not checked (<key detail>), one per line; or "none"
+  <check, V1 to V9 or V12> -> pass | fail | not checked (<key detail>), one per line; or "none"; or "not applicable (not a pytest repo)"
 Findings:
   F1 [blocking] <file:line>: <problem>. Fix: <what would fix it>
   F2 [non-blocking] ...
