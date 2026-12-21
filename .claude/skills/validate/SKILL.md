@@ -41,13 +41,17 @@ started. Work only inside that worktree.
 5. **Run every `verify` command** in the worktree and record each result.
    Don't reuse output the implementer reported.
    **Run the test check** when the ticket has a `tests` block or is of kind
-   `feature` or `bug`: `python tools/aegis_testcheck.py --ticket <ID> --base
-   <base> --json <tmp file outside the repo>`. Report each check V1 to V6
+   `feature`, `bug` or `env-upgrade`: `<test python> tools/aegis_testcheck.py
+   --ticket <ID> --base <base> --json <tmp file outside the repo>`, started
+   with the Python the repo runs its tests with (for example `uv run python`).
+   Report every check the script emits (V1 to V9, and V12 for env-upgrade)
    under `Tests:`. A `fail` is blocking; list a `not checked` one under
    "Not checked"; a weak red (V3) is a non-blocking finding. Exit 2 is a
-   setup error: `BLOCKED`, unless the change caused it. A feature or bug
-   ticket without a `tests` block is `FIXES_REQUIRED`. For kind `refactor`,
-   any change to a test, conftest or snapshot is blocking, listed or not.
+   setup error, such as a Python without pytest: `BLOCKED`, unless the
+   change caused it. A feature or bug ticket without a `tests` block, or an
+   env-upgrade ticket without an `environment` block, is `FIXES_REQUIRED`.
+   For kind `refactor`, any change to a test, conftest or snapshot is
+   blocking, listed or not.
 6. **Run the `smoke` steps**, if any, in an environment private to the
    ticket: a free port, a per-ticket database, schema, or throwaway instance,
    and dependencies installed inside the worktree. Never touch shared data.
@@ -143,7 +147,7 @@ Smoke:
 Criteria:
   <criterion> -> met | unmet: <evidence>
 Tests:
-  V1 to V6, one per line: pass | fail | not checked (<key detail>); or "none"
+  <check, V1 to V9 or V12> -> pass | fail | not checked (<key detail>), one per line; or "none"
 Findings:
   F1 [blocking] <file:line>: <problem>. Fix: <what would fix it>
   F2 [non-blocking] ...

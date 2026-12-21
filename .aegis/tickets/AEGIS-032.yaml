@@ -1,0 +1,33 @@
+id: AEGIS-032
+goal: The validator runs the test check on env-upgrade tickets too, with the repo's test Python, and reports every check the script emits, V1 to V9 and V12.
+context: >
+  Epic AEGIS-E3's validation (2026-12-21) returned FIXES_REQUIRED, F1:
+  validate/SKILL.md was written in AEGIS-028, before AEGIS-029 added V7-V9
+  and AEGIS-030 added V12. It runs the check only for tickets with a tests
+  block or of kind feature or bug, so an env-upgrade ticket, which needs only
+  an environment block, never gets V12; and it reports only V1 to V6.
+  AEGIS-028's validator also noted that a plain `python` without pytest makes
+  the script exit 2 (BLOCKED) on every ticket.
+epic: AEGIS-E3
+depends_on: [AEGIS-031]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-032.yaml
+  - .claude/skills/validate/SKILL.md
+must_not_touch:
+  - .claude/hooks/
+  - tools/
+  - AGENTS.md
+non_goals:
+  - Changing the script's checks (the epic validator's F2 and F3 stay open).
+acceptance_criteria:
+  - "validate/SKILL.md step 5 runs the test check for a ticket with a tests block, or of kind feature, bug or env-upgrade, and an env-upgrade ticket without an environment block is FIXES_REQUIRED."
+  - "Step 5 says to start the script with the repo's test Python (for example `uv run python tools/aegis_testcheck.py ...`), and that exit 2 because that Python has no pytest is BLOCKED."
+  - "Step 5 and the Tests: template in Output report every check the script emits (V1 to V9 and V12), not V1 to V6; the Ticket: and VERDICT: lines stay first."
+verify:
+  - grep -q "env-upgrade" .claude/skills/validate/SKILL.md
+  - grep -q "V12" .claude/skills/validate/SKILL.md
+  - python -c "import sys; sys.exit('V1 to V6' in open('.claude/skills/validate/SKILL.md',encoding='utf-8').read())"
+  - python evals/hooks/test_guard.py
+smoke: []
+manual_checks: []
