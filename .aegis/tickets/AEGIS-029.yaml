@@ -1,0 +1,34 @@
+id: AEGIS-029
+goal: aegis_testcheck.py also checks coverage of the changed lines, runs new tests several times to catch flaky ones, and checks that tests declared small use no network and no sleep.
+context: >
+  Fourth ticket of epic AEGIS-E3 (the report's checks V7-V9). Fail-to-pass
+  alone lets weak tests through, and coverage of changed lines is a cheap,
+  if weak, signal of that; Google asks for 90-99% per change. New tests that
+  are flaky from the start erode trust in every later red, so they are never
+  rerun into a pass. Google's small tests run in one process without network
+  or sleep, which infrastructure can enforce.
+epic: AEGIS-E3
+depends_on: [AEGIS-027]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-029.yaml
+  - tools/aegis_testcheck.py
+  - evals/testcheck/
+  - .claude/skills/write-ticket/ticket-format.md
+must_not_touch:
+  - .claude/hooks/
+  - .claude/skills/validate/
+non_goals:
+  - Mutation testing.
+  - Installing coverage.py or diff-cover; a missing tool is reported as not checked.
+  - Rerunning pre-existing flaky tests.
+acceptance_criteria:
+  - "V9: when coverage and diff-cover are importable in the repo's Python, the script runs the suite under coverage with branch coverage and fails V9 when diff-cover reports changed-line coverage below the ticket's diff_coverage_min (default 90; a ticket without tests block uses the default); otherwise V9 is not checked, naming the missing tool."
+  - "V7: the fail-to-pass tests run 5 times on head in a shuffled order (seeded, seed in the report); any non-pass in any run fails V7 and names the test. No rerun ever turns a failure of a new test into a pass."
+  - "V8: tests in a ticket with size small run with socket connections and time.sleep blocked by a plugin the script passes with -p; a test that tries either fails V8, naming the call. Medium allows only localhost connections."
+  - "ticket-format.md documents the defaults and what not checked means for V7-V9."
+  - "python evals/testcheck/test_testcheck.py covers: changed lines below and above the floor, missing diff-cover, a new test that fails on one of 5 runs, a small test that sleeps or opens a socket, and a medium test reaching localhost (allowed)."
+verify:
+  - uv run --no-project --with pytest --with coverage --with diff-cover python evals/testcheck/test_testcheck.py
+smoke: []
+manual_checks: []

@@ -99,13 +99,37 @@ tests:
 - `existing_tests_changed`: the only test files, conftest files or snapshots
   whose changes are not flagged by the test-integrity check (V6); a
   directory ends with `/`.
-- `size` and `diff_coverage_min`: how isolated the tests are (`small`: no
-  network or sleeps; `medium`: localhost only; `large`: anything), and the
-  share of changed lines the tests must cover.
+- `size`: how isolated the `fail_to_pass` tests are (V8). In `small`, any
+  socket connection and `time.sleep` raise and fail V8, naming the call;
+  `medium` allows connections to localhost only; `large` allows anything.
+  No `size` or `large` leaves V8 not checked.
+- `diff_coverage_min`: the percent of changed lines, branches included, the
+  whole suite must cover on the head (V9). Default 90, also for a ticket
+  without a tests block.
 
 The script uses `fail_to_pass` and `existing_tests_changed` as it would
 `--fail-to-pass` and `--allow-changed`. A ticket without a tests block runs
-only V5 and V6.
+only V5, V6 and V9.
+
+Three checks need more than one run:
+
+- V7: the `fail_to_pass` tests run 5 more times on the head in one process,
+  each time in a new shuffled order from one seed, which the report gives
+  (`--seed` repeats it). Any failure, error, skip or rerun in any run fails
+  V7 and names the test and run; nothing reruns a failure into a pass. Not
+  checked without `fail_to_pass`.
+- V8: checked in those same 5 runs.
+- V9: the head run goes under coverage.py with branch coverage and
+  diff-cover compares it with the base, counting committed, staged,
+  unstaged and untracked changes. If coverage or diff-cover isn't
+  installed for the Python running the script, V9 is not checked and names
+  the missing tool; the script never installs either. Every Python file in
+  the repo counts, tests included. When the change has no lines coverage
+  measures, V9 passes; when coverage recorded nothing at all, it is not
+  checked.
+
+Not checked means the check didn't run: it neither passes nor fails the
+ticket, and the validator names it as skipped.
 
 ## Kinds
 

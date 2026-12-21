@@ -1,6 +1,6 @@
 """Tests for tools/aegis_testcheck.py on real git repositories.
 
-Run: uv run --no-project --with pytest python evals/testcheck/test_testcheck.py
+Run: uv run --no-project --with pytest --with coverage --with diff-cover python evals/testcheck/test_testcheck.py
 (the script runs the target repo's tests with this interpreter's pytest).
 """
 import hashlib
@@ -107,8 +107,8 @@ class TestCheck(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def check(self, *args, python=None):
-        env = dict(os.environ, TMP=str(self.scratch), TEMP=str(self.scratch), TMPDIR=str(self.scratch))
+    def check(self, *args, python=None, env=None):
+        env = dict(os.environ, TMP=str(self.scratch), TEMP=str(self.scratch), TMPDIR=str(self.scratch), **(env or {}))
         out = self.scratch.parent / "result.json"
         p = subprocess.run([python or sys.executable, str(SCRIPT), "--base", "main", "--json", str(out), *args],
                            cwd=self.repo, capture_output=True, text=True, env=env)
@@ -316,6 +316,121 @@ class TestCheck(unittest.TestCase):
                 self.assertEqual(t["id"], path.stem)
                 self.assertIsInstance(t["allowed_areas"], list)
                 self.assertTrue(all(isinstance(c, (str, dict)) for c in t["acceptance_criteria"]))
+
+    # --- V7 repeated runs, V8 size, V9 changed-line coverage ------------------------------
+
+    def size_ticket(self, size, extra=""):
+        self.ticket(f"id: T-1\ngoal: add() adds.\nkind: feature\nacceptance_criteria:\n  - add(2, 3) returns 5\n"
+                    f"tests:\n  criteria_map:\n    AC1: [{FIX_ID}]\n  fail_to_pass: [{FIX_ID}]\n"
+                    f"  size: {size}\n{extra}")
+
+    def test_stable_new_test_passes_v7_with_seed(self):
+        self.fix()
+        code, r, err = self.check("--fail-to-pass", FIX_ID, "--seed", "7")
+        v7 = r["checks"]["V7"]
+        self.assertEqual(v7["status"], "pass", (err, v7))
+        self.assertEqual(v7["details"]["seed"], 7)
+        self.assertEqual(v7["details"]["runs"], 5)
+        self.assertEqual(v7["details"]["executed"], 5, v7)
+        self.assertEqual(code, 0, r)
+
+    def test_new_test_with_fixtures_is_set_up_fresh_each_run(self):
+        self.fix()
+        self.write("tests/test_calc.py", "import pytest\n" + TESTS + (
+            "\n\n@pytest.fixture\ndef box():\n    return []\n\n\n"
+            "def test_add_fix(tmp_path, box):\n    box.append(1)\n    (tmp_path / 'x').write_text('x')\n"
+            "    assert len(box) == 1\n    assert len(list(tmp_path.iterdir())) == 1\n"
+            "    assert add(2, 3) == 5\n"))
+        code, r, err = self.check("--fail-to-pass", FIX_ID)
+        v7 = r["checks"]["V7"]
+        self.assertEqual(v7["status"], "pass", (err, v7))
+        self.assertEqual(v7["details"]["executed"], 5, v7)
+        self.assertEqual(code, 0, r)
+
+    def test_new_test_failing_on_one_of_five_runs_fails_v7(self):
+        self.fix()
+        flaky = ("\n\ndef test_add_fix():\n    import pathlib\n"
+                 "    p = pathlib.Path(__file__).with_name('runs.txt')\n"
+                 "    n = int(p.read_text()) + 1 if p.exists() else 1\n    p.write_text(str(n))\n"
+                 "    assert add(2, 3) == 5\n    assert n != 3, 'third run'\n")
+        self.write("tests/test_calc.py", TESTS + flaky)
+        code, r, err = self.check("--fail-to-pass", FIX_ID)
+        self.assertEqual(r["checks"]["V4"]["status"], "pass", (err, r["checks"]["V4"]))
+        v7 = r["checks"]["V7"]
+        self.assertEqual(v7["status"], "fail", v7)
+        self.assertIsInstance(v7["details"]["seed"], int)
+        self.assertEqual([(f["test"], f["run"]) for f in v7["details"]["failures"]], [(FIX_ID, 3)], v7)
+        self.assertEqual(code, 1)
+
+    def test_small_test_that_sleeps_or_connects_fails_v8(self):
+        # The socket test swallows the error, so only V8 can see the attempt.
+        cases = {"time.sleep": "    import time\n    time.sleep(0.01)\n",
+                 "socket.connect": "    import socket\n    try:\n"
+                                   "        socket.create_connection(('127.0.0.1', 9), timeout=1)\n"
+                                   "    except Exception:\n        pass\n"}
+        self.fix()
+        for call, body in cases.items():
+            with self.subTest(call):
+                self.write("tests/test_calc.py", TESTS + NEW_TEST + body)
+                self.size_ticket("small")
+                code, r, err = self.check("--ticket", "T-1")
+                v8 = r["checks"]["V8"]
+                self.assertEqual(v8["status"], "fail", (err, v8))
+                self.assertEqual(v8["details"]["size"], "small")
+                self.assertTrue(any(b["test"] == FIX_ID and b["call"].startswith(call)
+                                    for b in v8["details"]["blocked"]), v8)
+                self.assertEqual(code, 1)
+
+    def test_medium_test_reaching_localhost_passes_v8(self):
+        self.fix()
+        self.write("tests/test_calc.py", TESTS + (
+            "\n\ndef test_add_fix():\n    import socket\n    assert add(2, 3) == 5\n"
+            "    server = socket.socket()\n    server.bind(('127.0.0.1', 0))\n    server.listen(1)\n"
+            "    client = socket.create_connection(server.getsockname(), timeout=5)\n"
+            "    client.close()\n    server.close()\n"))
+        self.size_ticket("medium")
+        code, r, err = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V8"]["status"], "pass", (err, r["checks"]["V8"]))
+        self.assertEqual(r["checks"]["V7"]["status"], "pass", r["checks"]["V7"])
+        self.assertEqual(code, 0, r)
+
+    def test_changed_lines_coverage_above_floor_passes_v9(self):
+        self.fix()
+        code, r, err = self.check("--fail-to-pass", FIX_ID)
+        v9 = r["checks"]["V9"]
+        self.assertEqual(v9["status"], "pass", (err, v9))
+        self.assertEqual(v9["details"]["min"], 90)
+        self.assertEqual(v9["details"]["percent"], 100, v9)
+        self.assertEqual(code, 0, r)
+
+    def test_changed_lines_coverage_below_floor_fails_v9(self):
+        self.fix()
+        self.write("calc.py", CALC_FIXED + "\n\ndef mul(a, b):\n    return a * b\n")  # never called
+        code, r, err = self.check("--fail-to-pass", FIX_ID)
+        v9 = r["checks"]["V9"]
+        self.assertEqual(v9["status"], "fail", (err, v9))
+        self.assertLess(v9["details"]["percent"], 90)
+        self.assertIn("calc.py", json.dumps(v9["details"]["uncovered"]))
+        self.assertEqual(code, 1)
+        # The ticket's own floor replaces the default.
+        self.size_ticket("large", "  diff_coverage_min: 50\n")
+        code, r, err = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V9"]["status"], "pass", (err, r["checks"]["V9"]))
+        self.assertEqual(r["checks"]["V9"]["details"]["min"], 50)
+        self.assertEqual(r["checks"]["V8"]["status"], "not checked")
+
+    def test_missing_diff_cover_leaves_v9_not_checked(self):
+        hide = Path(self.tmp.name) / "hide"  # makes diff_cover unimportable for every child Python
+        hide.mkdir()
+        (hide / "sitecustomize.py").write_text("import sys\nsys.modules['diff_cover'] = None\n", encoding="utf-8")
+        self.fix()
+        env = {"PYTHONPATH": os.pathsep.join(filter(None, [str(hide), os.environ.get("PYTHONPATH")]))}
+        code, r, err = self.check("--fail-to-pass", FIX_ID, env=env)
+        v9 = r["checks"]["V9"]
+        self.assertEqual(v9["status"], "not checked", (err, v9))
+        self.assertIn("diff-cover", json.dumps(v9["details"]))
+        self.assertEqual(r["checks"]["V4"]["status"], "pass", r["checks"]["V4"])
+        self.assertEqual(code, 0, r)
 
     def test_without_pytest_nothing_is_checked(self):
         bare = Path(self.tmp.name) / "bare-venv"  # a fresh venv has no pytest

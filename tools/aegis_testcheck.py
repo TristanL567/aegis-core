@@ -2,10 +2,11 @@
 
 Usage, inside the repo:
   python tools/aegis_testcheck.py --base <ref> [--ticket <ID>] [--fail-to-pass <node ID> ...]
-                                  [--allow-changed <path> ...] [--json <file>]
+                                  [--allow-changed <path> ...] [--seed <n>] [--json <file>]
 
 --ticket reads .aegis/tickets/<ID>.yaml: its tests block's fail_to_pass and
-existing_tests_changed paths are added to --fail-to-pass and --allow-changed.
+existing_tests_changed paths are added to --fail-to-pass and --allow-changed,
+and its size and diff_coverage_min drive V8 and V9.
 
 Checks (the head is the working tree, committed or not):
   V1  the ticket is ready: every acceptance criterion (plain strings are AC1,
@@ -20,18 +21,29 @@ Checks (the head is the working tree, committed or not):
   V6  no test was deleted or weakened: fewer asserts, a new skip, skipif or
       xfail, a new `pragma: no cover`, or a changed conftest.py or snapshot,
       unless its path is given with --allow-changed
+  V7  the --fail-to-pass tests pass 5 times more on head, in one process, each
+      time in a new order shuffled from one seed (--seed, else random; in the
+      report); any failure, error, skip or rerun fails, and nothing is retried
+  V8  in those runs, a ticket's size small blocks socket connections and
+      time.sleep, and medium allows connections to localhost only; a blocked
+      call fails, named. Not checked without a size or for large
+  V9  with coverage.py and diff-cover importable, the head run goes under
+      branch coverage and diff-cover's changed-line coverage against base
+      must reach the ticket's diff_coverage_min (default 90); without either
+      tool, not checked. They are never installed
 
 It uses only the standard library and runs `<this python> -m pytest`. Base and
 head are copied into temporary directories, so the repo's git state and files
 never change. Results are read per test from JUnit XML. Exit 0 when every
 check passes, 1 when one fails, 2 on a usage or setup error. A ticket without
-a tests block runs V5 and V6 only.
+a tests block runs V5, V6 and V9 only.
 """
 import argparse
 import ast
 import io
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -42,19 +54,92 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CHECKS = ("V1", "V2", "V3", "V4", "V5", "V6")
+CHECKS = ("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
 RANK = {"passed": 0, "skipped": 1, "failed": 2, "error": 3}
 # A red that is only an import failure: the failure message itself, not any mention in a traceback.
 WEAK = re.compile(r"(?:collection failure\n)?(?:ImportError|ModuleNotFoundError)\b")
 SKIPS = {"skip", "skipif", "xfail", "skipIf", "skipUnless", "expectedFailure"}
-# Loaded into pytest with -p: tags each JUnit test case with its node ID.
+# Loaded into pytest with -p: tags each JUnit test case with its node ID, and for V7 and V8 repeats the
+# fail-to-pass tests in shuffled order, records every non-pass, and blocks calls a test's size forbids.
 PLUGIN = '''\
+import json, os, random, socket, time
 import pytest
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     item.user_properties.append(("aegis_nodeid", item.nodeid))
+
+# V7 and V8: set only for the repeated run of the fail-to-pass tests.
+REPEAT = json.loads(os.environ.get("AEGIS_TESTCHECK_REPEAT") or "null")
+if REPEAT:
+    schedule, reports, blocked, current = [], [], [], [None]
+
+    def wanted(node):
+        return any(node == w or node.startswith(w + "[") or node.startswith(w + "::") for w in REPEAT["wanted"])
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(items):
+        chosen, rng = [i for i in items if wanted(i.nodeid)], random.Random(REPEAT["seed"])
+        items[:] = []
+        for run in range(1, REPEAT["runs"] + 1):
+            order = chosen[:]
+            rng.shuffle(order)
+            items.extend(order)
+            schedule.extend([run] * len(order))
+
+    from _pytest.runner import runtestprotocol
+
+    # The same item runs again, so each run tears down every fixture (nextitem=None) and sets it up anew.
+    # Running the protocol here also leaves no other plugin a chance to rerun a failure.
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_protocol(item, nextitem):
+        current[0] = (item.nodeid, schedule.pop(0))
+        item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+        runtestprotocol(item, nextitem=None, log=True)
+        item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+        current[0] = None
+        return True
+
+    def pytest_runtest_logreport(report):
+        if report.when == "call" or report.outcome != "passed":
+            run = current[0][1] if current[0] else None
+            reports.append({"test": report.nodeid, "run": run, "when": report.when, "outcome": report.outcome,
+                            "text": str(report.longrepr)[-1000:] if report.longrepr else ""})
+
+    def pytest_unconfigure(config):
+        with open(REPEAT["out"], "w", encoding="utf-8") as f:
+            json.dump({"reports": reports, "blocked": blocked}, f)
+
+    if REPEAT["size"] in ("small", "medium"):
+        real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+        def block(call):
+            blocked.append({"test": current[0][0] if current[0] else None, "call": call})
+            raise RuntimeError(f"AEGIS testcheck: {call} is not allowed in a size {REPEAT['size']} test")
+
+        def allowed(address):
+            if REPEAT["size"] == "small":
+                return False
+            host = address[0] if isinstance(address, tuple) else None
+            return isinstance(address, (str, bytes)) or host in ("localhost", "::1") or str(host).startswith("127.")
+
+        def connect(self, address):
+            if not allowed(address):
+                block(f"socket.connect({address!r})")
+            return real_connect(self, address)
+
+        def connect_ex(self, address):
+            if not allowed(address):
+                block(f"socket.connect_ex({address!r})")
+            return real_connect_ex(self, address)
+
+        def sleep(seconds):
+            block(f"time.sleep({seconds!r})")
+
+        socket.socket.connect, socket.socket.connect_ex, time.sleep = connect, connect_ex, sleep
 '''
+RUNS = 5  # V7: how often the fail-to-pass tests run on head
+SIZES = ("small", "medium", "large")
 
 
 class SetupError(Exception):
@@ -111,12 +196,13 @@ class Runner:
         self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
                         PYTHONPATH=os.pathsep.join(filter(None, [str(plugin_dir), os.environ.get("PYTHONPATH")])))
 
-    def pytest(self, tree, args=()):
-        """(results by node ID, collection errors) of one pytest run in tree."""
+    def pytest(self, tree, args=(), env=None, coverage_rc=None):
+        """(results by node ID, collection errors) of one pytest run in tree, under coverage if coverage_rc."""
         junit = self.scratch / f"{tree.name}.xml"
-        cmd = [sys.executable, "-m", "pytest", "-p", "aegis_testcheck_plugin", "-p", "no:cacheprovider",
+        cmd = [sys.executable, "-m", *(["coverage", "run", f"--rcfile={coverage_rc}", "-m"] if coverage_rc else []),
+               "pytest", "-p", "aegis_testcheck_plugin", "-p", "no:cacheprovider",
                f"--rootdir={tree}", "-q", "-o", "junit_family=xunit2", f"--junitxml={junit}"]
-        p = subprocess.run(cmd + list(args), cwd=tree, capture_output=True, text=True, env=self.env,
+        p = subprocess.run(cmd + list(args), cwd=tree, capture_output=True, text=True, env=dict(self.env, **(env or {})),
                            encoding="utf-8", errors="replace")
         if not junit.exists():
             raise SetupError(f"pytest exited {p.returncode} without results: {(p.stdout + p.stderr)[-500:]}")
@@ -450,37 +536,112 @@ def readiness(ticket):
     return {"status": "fail" if problems else "pass", "details": {"criteria": ids, "problems": problems}}
 
 
+# --- V7, V8, V9 --------------------------------------------------------------------------------
+
+def repeated(wanted, out, seed, size):
+    """V7 and V8 from the repeated run's record."""
+    data = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {"reports": [], "blocked": []}
+    failures = [r for r in data["reports"] if r["outcome"] != "passed"]
+    ran = [r["test"] for r in data["reports"] if r["when"] == "call"]
+    missing = [w for w in wanted if not any(matches(t, w) for t in ran)]
+    v7 = {"status": "fail" if failures or missing else "pass",
+          "details": {"seed": seed, "runs": RUNS, "executed": len(ran), "failures": failures, "not_run": missing}}
+    if size in ("small", "medium"):
+        v8 = {"status": "fail" if data["blocked"] else "pass", "details": {"size": size, "blocked": data["blocked"]}}
+    else:
+        v8 = {"status": "not checked", "details": f"size {size} allows anything" if size else "no size given"}
+    return v7, v8
+
+
+# V9 in one interpreter, saving a start: coverage's XML in head, whose paths are repo-relative, then
+# diff-cover in the repo, where it reads the git diff. Exit 3: coverage recorded nothing.
+COVER = """\
+import os, sys
+import coverage
+from diff_cover.diff_cover_tool import main
+rc, head, xml, root = sys.argv[1:5]
+os.chdir(head)
+cov = coverage.Coverage(config_file=rc)
+cov.load()
+try:
+    cov.xml_report(outfile=xml)
+except Exception as exc:
+    print(exc)
+    sys.exit(3)
+os.chdir(root)
+sys.exit(main(["diff-cover", xml, *sys.argv[5:]]))
+"""
+
+
+def changed_coverage(root, base_ref, head, scratch, rc, minimum):
+    """V9: diff-cover's changed-line coverage of the head run's coverage data, against minimum."""
+    xml, report = scratch / "coverage.xml", scratch / "diff-cover.json"
+    p = subprocess.run([sys.executable, "-c", COVER, str(rc), str(head), str(xml), str(root),
+                        f"--compare-branch={base_ref}", "--include-untracked", "--branch-coverage", "-q",
+                        f"--format=json:{report}"],
+                       cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode == 3:
+        return {"status": "not checked", "details": f"coverage recorded nothing: {(p.stdout + p.stderr).strip()[-300:]}"}
+    if p.returncode != 0 or not report.exists():
+        raise SetupError(f"diff-cover exited {p.returncode}: {(p.stdout + p.stderr).strip()[-500:]}")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    percent = data.get("total_percent_covered", 100)
+    uncovered = {path: s.get("violation_lines") for path, s in (data.get("src_stats") or {}).items()
+                 if s.get("violation_lines")}
+    return {"status": "fail" if percent < minimum else "pass",
+            "details": {"percent": percent, "min": minimum, "lines": data.get("total_num_lines", 0),
+                        "uncovered": uncovered}}
+
+
 # --- the checks --------------------------------------------------------------------------------
 
-def run(root, base_ref, wanted, allowed, collect=()):
-    """collect: more node IDs that must be collected (V2), such as a ticket's criteria_map tests."""
+def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed=0, tools=()):
+    """collect: more node IDs that must be collected (V2), such as a ticket's criteria_map tests.
+    size: the fail-to-pass tests' size (V8); minimum: the changed-line coverage floor (V9); seed: V7's
+    shuffle; tools: which of coverage and diff_cover are importable."""
     checks = {}
     git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
     with tempfile.TemporaryDirectory(prefix="aegis-testcheck-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
-        base, base_f2p, head, scratch = (tmp / d for d in ("base", "base-f2p", "head", "scratch"))
-        for d in (base, base_f2p, head, scratch):
+        base, base_f2p, head, head_f2p, scratch = (tmp / d for d in ("base", "base-f2p", "head", "head-f2p",
+                                                                    "scratch"))
+        for d in (base, base_f2p, head, head_f2p, scratch):
             d.mkdir()
         extract_base(root, base_ref, base)
         copy_head(root, head)
         if wanted:
             extract_base(root, base_ref, base_f2p)
+            copy_head(root, head_f2p)  # its own copy: the head run may write files into head
         runner = Runner(scratch)
+        missing_tools = [name for mod, name in (("coverage", "coverage"), ("diff_cover", "diff-cover"))
+                         if mod not in tools]
+        rc = None
+        if not missing_tools:
+            rc = scratch / "coveragerc"
+            rc.write_text(f"[run]\nbranch = True\nrelative_files = True\nsource = .\n"
+                          f"data_file = {(scratch / 'coverage.data').as_posix()}\n", encoding="utf-8")
+        repeat_out = scratch / "repeat.json"
+        repeat_env = {"AEGIS_TESTCHECK_REPEAT": json.dumps({"wanted": wanted, "runs": RUNS, "seed": seed,
+                                                            "size": size, "out": str(repeat_out)})}
 
         # The declared tests' files from head, run against the base code (V3).
         f2p_files = sorted({w.split("::")[0] for w in wanted if (head / w.split("::")[0]).is_file()})
         for rel in f2p_files:
             (base_f2p / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(head / rel, base_f2p / rel)
-        # Three independent runs at once: base, head, and the new tests on base. The full head run
-        # also answers V2 (collected) and V4 (passes), so the declared tests need no runs of their own.
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        # Four independent runs at once: base; head, under coverage for V9; the new tests on base; and
+        # the new tests repeated on head (V7, V8). The full head run also answers V2 (collected) and V4
+        # (passes), so the declared tests need no runs of their own.
+        with ThreadPoolExecutor(max_workers=4) as pool:
             base_run = pool.submit(runner.pytest, base)
-            head_run = pool.submit(runner.pytest, head)
+            head_run = pool.submit(runner.pytest, head, coverage_rc=rc)
             f2p_run = pool.submit(runner.pytest, base_f2p, f2p_files) if f2p_files else None
+            repeat_run = pool.submit(runner.pytest, head_f2p, f2p_files, repeat_env) if f2p_files else None
             base_results, _ = base_run.result()
             head_results, head_errors = head_run.result()
             on_base = f2p_run.result() if f2p_run else ({}, [])
+            if repeat_run:
+                repeat_run.result()
 
         must_collect = list(dict.fromkeys([*wanted, *collect]))
         if must_collect:
@@ -496,7 +657,8 @@ def run(root, base_ref, wanted, allowed, collect=()):
             checks["V3"] = {"status": "pass" if all(v["red"] for v in red.values()) else "fail", "details": red}
             checks["V4"] = {"status": "pass" if all(v["head"] == "passed" for v in green.values()) else "fail",
                             "details": green}
-        for v in ("V2", "V3", "V4"):
+            checks["V7"], checks["V8"] = repeated(wanted, repeat_out, seed, size)
+        for v in ("V2", "V3", "V4", "V7", "V8"):
             checks.setdefault(v, {"status": "not checked", "details": "no --fail-to-pass IDs given"})
 
         lost = {node: head_results.get(node, {"status": "missing"})["status"]
@@ -507,6 +669,11 @@ def run(root, base_ref, wanted, allowed, collect=()):
                                     "passing_on_head": sum(r["status"] == "passed" for r in head_results.values()),
                                     "lost": lost}}
         checks["V6"] = integrity(base, head, allowed)
+        if missing_tools:
+            checks["V9"] = {"status": "not checked",
+                            "details": f"{' and '.join(missing_tools)} not installed for {sys.executable}"}
+        else:
+            checks["V9"] = changed_coverage(root, base_ref, head, scratch, rc, minimum)
     return checks
 
 
@@ -523,15 +690,21 @@ def main(argv=None):
     ap.add_argument("--ticket", metavar="ID", help="read fail_to_pass, existing_tests_changed and V1 from this ticket")
     ap.add_argument("--fail-to-pass", nargs="+", action="extend", default=[], metavar="NODE_ID")
     ap.add_argument("--allow-changed", nargs="+", action="extend", default=[], metavar="PATH")
+    ap.add_argument("--seed", type=int, help="V7's shuffle seed; default: a random one, given in the report")
     ap.add_argument("--json", help="write the JSON result to this file instead of stdout")
     args = ap.parse_args(argv)
     result = {"base": args.base, "ticket": args.ticket, "result": "not checked",
               "checks": {v: {"status": "not checked", "details": ""} for v in CHECKS}}
     code = 2
     try:
-        probe = "import importlib.util, sys; sys.exit(importlib.util.find_spec('pytest') is None)"
-        if subprocess.run([sys.executable, "-c", probe], capture_output=True).returncode != 0:
+        probe = ("import importlib.util as u; "
+                 "print(' '.join(m for m in ('pytest', 'coverage', 'diff_cover') if u.find_spec(m)))")
+        p = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+        tools = p.stdout.split() if p.returncode == 0 else []
+        if "pytest" not in tools:
             raise SetupError(f"pytest is not installed for {sys.executable}")
+        size, minimum = None, 90
+        seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2 ** 32)
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
         wanted, allowed, collect, v1 = list(args.fail_to_pass), list(args.allow_changed), [], None
         if args.ticket:
@@ -543,12 +716,22 @@ def main(argv=None):
                 allowed += [str(e["path"]) if isinstance(e, dict) else str(e)
                             for e in as_list(tests.get("existing_tests_changed")) if e]
                 collect = [str(t) for ids in (tests.get("criteria_map") or {}).values() for t in as_list(ids)]
+                size, minimum = tests.get("size"), tests.get("diff_coverage_min", 90)
+                if size is not None and size not in SIZES:
+                    raise SetupError(f"ticket {args.ticket}: tests.size must be one of {', '.join(SIZES)}")
+                if isinstance(minimum, bool) or not isinstance(minimum, (int, str)):
+                    raise SetupError(f"ticket {args.ticket}: tests.diff_coverage_min must be a number")
+                try:
+                    minimum = float(minimum) if isinstance(minimum, str) else minimum
+                except ValueError:
+                    raise SetupError(f"ticket {args.ticket}: tests.diff_coverage_min must be a number")
         checks = run(root, args.base, [norm(w) for w in wanted], [norm(a) for a in allowed],
-                     [norm(c) for c in collect])
+                     [norm(c) for c in collect], size, minimum, seed, tools)
         why = "no tests block in the ticket" if args.ticket else "no --ticket given"
-        result["checks"] = {"V1": v1 or {"status": "not checked", "details": why}, **checks}
+        checks["V1"] = v1 or {"status": "not checked", "details": why}
+        result["checks"] = {v: checks[v] for v in CHECKS}
         if args.ticket and v1 is None:
-            for v in ("V2", "V3", "V4"):
+            for v in ("V2", "V3", "V4", "V7", "V8"):
                 if result["checks"][v]["status"] == "not checked":
                     result["checks"][v]["details"] = why
         failed = any(c["status"] == "fail" for c in result["checks"].values())
