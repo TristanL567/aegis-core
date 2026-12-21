@@ -109,7 +109,7 @@ tests:
 
 The script uses `fail_to_pass` and `existing_tests_changed` as it would
 `--fail-to-pass` and `--allow-changed`. A ticket without a tests block runs
-only V5, V6 and V9.
+only V5, V6 and V9, plus V12 for kind `env-upgrade`.
 
 Three checks need more than one run:
 
@@ -131,6 +131,51 @@ Three checks need more than one run:
 Not checked means the check didn't run: it neither passes nor fails the
 ticket, and the validator names it as skipped.
 
+## Environment block (env-upgrade)
+
+A `kind: env-upgrade` ticket (a runtime, dependency or image upgrade)
+changes no application code, so instead of fail-to-pass it proves outcome
+parity: the same tests pass in the old and the new environment. It needs an
+`environment` block:
+
+```yaml
+environment:
+  base_python: C:/Python310/python.exe   # the old environment's interpreter
+  head_python: .venv-new/bin/python      # the new one: a path, or a command
+                                         # such as `uv run --no-project --python 3.13 python`
+  lock: uv.lock                          # uv.lock, or a hashed requirements file
+  allowed_changes: [requests, urllib3]   # the only packages whose versions may change
+  warnings_as_errors: true               # the default
+```
+
+- `base_python`, `head_python`: interpreters that already exist and have
+  pytest; a relative path is relative to the repo root. The script never
+  creates an environment or installs an interpreter; a missing one, or one
+  without pytest, is a setup error (exit 2), and so is an env-upgrade
+  ticket without both fields.
+- V12 runs the full suite on the base under `base_python` and on the head
+  under `head_python`. Any test that passed on the base and fails, errors,
+  is skipped or is missing on the head fails V12, listed. The report gives
+  both interpreters' versions.
+- `lock`: V12 compares the file between base and head. Any package whose
+  version changed, was added or was removed and isn't in `allowed_changes`
+  fails V12, named; names compare case- and `-_.`-insensitively. Without
+  `lock`, only parity is checked. Other lock formats are not read.
+- `warnings_as_errors`: the head run uses `-W error` and
+  `filterwarnings = error`, which replaces the project's own filters, so a
+  warning the new environment raises fails its test. With `false` the
+  project's filters apply.
+- A new `ignore` entry in `filterwarnings` (in `pyproject.toml`,
+  `pytest.ini`, `setup.cfg` or `tox.ini`) hides the next break, so V6 flags
+  it like a new skip, for every kind, unless its file is in
+  `existing_tests_changed`.
+- The regular base and head runs (V5, V9) still use the Python running the
+  script.
+
+Container image tests, infrastructure-as-code tests and canary runs are not
+run by the script: put them in `smoke` when they run in a private
+environment, else in `manual_checks`.
+
 ## Kinds
 
 `kind` says what the ticket must prove. Without `kind`, a ticket is read as
@@ -142,7 +187,7 @@ before and stays valid, and so does a short ticket.
 | bug | the bug, then its fix | the same, plus `reproduction` | only those in `existing_tests_changed` |
 | refactor | unchanged behavior: every test passing on base still passes | nothing more; `fail_to_pass` stays empty | no |
 | interface | the new contract (API, CLI, schema, file format) | nothing more; `criteria_map` and `fail_to_pass` advised | those for the old contract, listed |
-| env-upgrade | the same tests pass in the old and new environment | nothing more | no |
+| env-upgrade | the same tests pass in the old and new environment | `environment` (V12) | no |
 | docs | the text says what the criteria say | nothing more | no |
 | test-only | the new tests pass and check real expected values | nothing more | only those listed |
 

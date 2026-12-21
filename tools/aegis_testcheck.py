@@ -6,7 +6,8 @@ Usage, inside the repo:
 
 --ticket reads .aegis/tickets/<ID>.yaml: its tests block's fail_to_pass and
 existing_tests_changed paths are added to --fail-to-pass and --allow-changed,
-and its size and diff_coverage_min drive V8 and V9.
+its size and diff_coverage_min drive V8 and V9, and a kind env-upgrade
+ticket's environment block drives V12.
 
 Checks (the head is the working tree, committed or not):
   V1  the ticket is ready: every acceptance criterion (plain strings are AC1,
@@ -19,8 +20,9 @@ Checks (the head is the working tree, committed or not):
   V4  each of them passes on head
   V5  every test that passed on base still passes on head, and none is missing
   V6  no test was deleted or weakened: fewer asserts, a new skip, skipif or
-      xfail, a new `pragma: no cover`, or a changed conftest.py or snapshot,
-      unless its path is given with --allow-changed
+      xfail, a new `pragma: no cover`, a new ignore entry in filterwarnings
+      (pyproject.toml, pytest.ini, setup.cfg, tox.ini), or a changed
+      conftest.py or snapshot, unless its path is given with --allow-changed
   V7  the --fail-to-pass tests pass 5 times more on head, in one process, each
       time in a new order shuffled from one seed (--seed, else random; in the
       report); any failure, error, skip or rerun fails, and nothing is retried
@@ -31,12 +33,18 @@ Checks (the head is the working tree, committed or not):
       branch coverage and diff-cover's changed-line coverage against base
       must reach the ticket's diff_coverage_min (default 90); without either
       tool, not checked. They are never installed
+  V12 env-upgrade only: the full suite runs on base under base_python and on
+      head under head_python (with warnings_as_errors, the default, under
+      -W error and filterwarnings = error); every test passing on base must
+      pass on head. The lock file (uv.lock, or a requirements file pinned with
+      ==) may change only the versions of packages in allowed_changes. The
+      interpreters must exist and have pytest; none is ever created
 
 It uses only the standard library and runs `<this python> -m pytest`. Base and
 head are copied into temporary directories, so the repo's git state and files
 never change. Results are read per test from JUnit XML. Exit 0 when every
 check passes, 1 when one fails, 2 on a usage or setup error. A ticket without
-a tests block runs V5, V6 and V9 only.
+a tests block runs V5, V6 and V9 only, and V12 if it is an env-upgrade.
 """
 import argparse
 import ast
@@ -45,16 +53,18 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CHECKS = ("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
+CHECKS = ("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V12")
 RANK = {"passed": 0, "skipped": 1, "failed": 2, "error": 3}
 # A red that is only an import failure: the failure message itself, not any mention in a traceback.
 WEAK = re.compile(r"(?:collection failure\n)?(?:ImportError|ModuleNotFoundError)\b")
@@ -140,6 +150,8 @@ if REPEAT:
 '''
 RUNS = 5  # V7: how often the fail-to-pass tests run on head
 SIZES = ("small", "medium", "large")
+WARNINGS_AS_ERRORS = ("-W", "error", "-o", "filterwarnings=error")  # V12's head run
+CONFIGS = {"pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"}  # where V6 looks for filterwarnings
 
 
 class SetupError(Exception):
@@ -196,10 +208,12 @@ class Runner:
         self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
                         PYTHONPATH=os.pathsep.join(filter(None, [str(plugin_dir), os.environ.get("PYTHONPATH")])))
 
-    def pytest(self, tree, args=(), env=None, coverage_rc=None):
-        """(results by node ID, collection errors) of one pytest run in tree, under coverage if coverage_rc."""
+    def pytest(self, tree, args=(), env=None, coverage_rc=None, python=None):
+        """(results by node ID, collection errors) of one pytest run in tree, under coverage if coverage_rc,
+        with this Python or the interpreter command python."""
         junit = self.scratch / f"{tree.name}.xml"
-        cmd = [sys.executable, "-m", *(["coverage", "run", f"--rcfile={coverage_rc}", "-m"] if coverage_rc else []),
+        cmd = [*(python or [sys.executable]), "-m",
+               *(["coverage", "run", f"--rcfile={coverage_rc}", "-m"] if coverage_rc else []),
                "pytest", "-p", "aegis_testcheck_plugin", "-p", "no:cacheprovider",
                f"--rootdir={tree}", "-q", "-o", "junit_family=xunit2", f"--junitxml={junit}"]
         p = subprocess.run(cmd + list(args), cwd=tree, capture_output=True, text=True, env=dict(self.env, **(env or {})),
@@ -304,6 +318,37 @@ def tests_in(text):
     return out
 
 
+STRING = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'')
+
+
+def filter_ignores(text):
+    """The ignore entries of every filterwarnings setting in a pytest config file: a TOML string or
+    list of strings, or an ini value with its indented continuation lines."""
+    entries, lines = [], text.splitlines()
+
+    def unclosed(t):  # brackets inside strings don't count
+        bare = STRING.sub("", t)
+        return bare.count("[") > bare.count("]")
+
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*filterwarnings\s*=\s*(.*)$", line)
+        if not m:
+            continue
+        rest, j = m.group(1).strip(), i + 1
+        if rest[:1] in ("[", '"', "'"):
+            while unclosed(rest) and j < len(lines):
+                rest, j = rest + "\n" + lines[j], j + 1
+            entries += [a or b for a, b in STRING.findall(rest)]
+            continue
+        if rest:
+            entries.append(rest)
+        while j < len(lines) and lines[j][:1] in (" ", "\t") and lines[j].strip():
+            if lines[j].strip()[:1] not in ("#", ";"):
+                entries.append(lines[j].strip())
+            j += 1
+    return [e.strip() for e in entries if e.split(":", 1)[0].strip() == "ignore"]
+
+
 def integrity(base_tree, head_tree, allowed):
     base, head = files(base_tree), files(head_tree)
     findings = []
@@ -318,6 +363,9 @@ def integrity(base_tree, head_tree, allowed):
         if is_guarded(rel):
             findings.append({"path": rel, "problem": "deleted" if not h else "added" if not b else "changed"})
             continue
+        if rel.rsplit("/", 1)[-1] in CONFIGS:
+            new = Counter(filter_ignores(read(h))) - Counter(filter_ignores(read(b)))
+            findings += [{"path": rel, "problem": f"new filterwarnings ignore: {e}"} for e in new.elements()]
         if rel.endswith(".py"):
             added = read(h).count("pragma: no cover") - read(b).count("pragma: no cover")
             if added > 0:
@@ -593,12 +641,119 @@ def changed_coverage(root, base_ref, head, scratch, rc, minimum):
                         "uncovered": uncovered}}
 
 
+# --- V12: env-upgrade --------------------------------------------------------------------------
+
+def package(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def lock_versions(text, path):
+    """{package: sorted versions} of uv.lock (a *.lock file), else of a requirements file pinned with ==."""
+    out = {}
+    if path.endswith(".lock"):
+        for block in re.split(r"^\[\[package\]\][ \t]*$", text, flags=re.M)[1:]:
+            block = re.split(r"^\[", block, maxsplit=1, flags=re.M)[0]  # up to the package's next table
+            name = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+            version = re.search(r'^version\s*=\s*"([^"]+)"', block, re.M)
+            if name:
+                out.setdefault(package(name.group(1)), set()).add(version.group(1) if version else "")
+    else:
+        for line in text.splitlines():
+            m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([^\s;\\#]+)", line)
+            if m:
+                out.setdefault(package(m.group(1)), set()).add(m.group(2))
+    return {name: sorted(v) for name, v in out.items()}
+
+
+def lock_diff(base_text, head_text, path, allowed):
+    """Packages whose versions differ between base and head, and those of them not in allowed."""
+    base, head = lock_versions(base_text, path), lock_versions(head_text, path)
+    allowed = {package(a) for a in allowed}
+    changed = {n: [base.get(n, []), head.get(n, [])] for n in sorted(set(base) | set(head))
+               if base.get(n, []) != head.get(n, [])}
+    return {"path": path, "changed": changed, "not_allowed": [n for n in changed if n not in allowed]}
+
+
+def interpreter(root, spec, field):
+    """{command, version} of an existing interpreter with pytest, named by a path or a command."""
+    if isinstance(spec, list) and spec:
+        cmd = [str(s) for s in spec]
+    elif isinstance(spec, str) and spec.strip():
+        path = Path(spec) if Path(spec).is_absolute() else root / spec
+        if path.is_file():
+            cmd = [str(path)]
+        else:
+            cmd = [c[1:-1] if len(c) > 1 and c[0] == c[-1] and c[0] in "\"'" else c
+                   for c in shlex.split(spec, posix=os.name != "nt")]
+    else:
+        raise SetupError(f"environment.{field} must name an interpreter")
+    probe = "import sys, importlib.util as u; print(sys.version.split()[0], bool(u.find_spec('pytest')))"
+    try:
+        p = subprocess.run(cmd + ["-c", probe], cwd=root, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise SetupError(f"environment.{field} {spec!r} cannot be run: {exc}")
+    out = p.stdout.split()
+    if p.returncode != 0 or len(out) < 2:
+        raise SetupError(f"environment.{field} {spec!r} exited {p.returncode}: {(p.stdout + p.stderr)[-300:]}")
+    if out[-1] != "True":
+        raise SetupError(f"environment.{field} {spec!r} has no pytest")
+    return {"command": spec, "version": out[-2], "cmd": cmd}
+
+
+def environment(root, ticket, tid):
+    """V12's settings from a kind env-upgrade ticket's environment block."""
+    env = ticket.get("environment")
+    if not isinstance(env, dict) or not env.get("base_python") or not env.get("head_python"):
+        raise SetupError(f"ticket {tid}: kind env-upgrade needs an environment block with base_python "
+                         f"and head_python")
+    warn = env.get("warnings_as_errors", True)
+    if not isinstance(warn, bool):
+        raise SetupError(f"ticket {tid}: environment.warnings_as_errors must be true or false")
+    lock = env.get("lock")
+    if lock is not None and not isinstance(lock, str):
+        raise SetupError(f"ticket {tid}: environment.lock must be a path")
+    return {"base": interpreter(root, env["base_python"], "base_python"),
+            "head": interpreter(root, env["head_python"], "head_python"),
+            "lock": norm(lock) if lock else None, "allowed": [str(a) for a in as_list(env.get("allowed_changes"))],
+            "warnings_as_errors": warn}
+
+
+def lost_tests(base_results, head_results):
+    """Tests passing on base that on head fail, error, are skipped or are missing."""
+    return {node: head_results.get(node, {"status": "missing"})["status"]
+            for node, r in sorted(base_results.items())
+            if r["status"] == "passed" and head_results.get(node, {}).get("status") != "passed"}
+
+
+def parity(env, base_tree, head_tree, base_results, head_results):
+    """V12 from the runs under base_python and head_python, and the lock file in both trees."""
+    lost = lost_tests(base_results, head_results)
+    lock = "no lock given"
+    if env["lock"]:
+        b, h = base_tree / env["lock"], head_tree / env["lock"]
+        if not b.is_file() and not h.is_file():
+            raise SetupError(f"environment.lock {env['lock']} is in neither base nor head")
+        b, h = (p.read_text(encoding="utf-8", errors="replace") if p.is_file() else "" for p in (b, h))
+        lock = lock_diff(b, h, env["lock"], env["allowed"])
+    bad = lost or (isinstance(lock, dict) and lock["not_allowed"])
+    return {"status": "fail" if bad else "pass",
+            "details": {"base_python": {k: env["base"][k] for k in ("command", "version")},
+                        "head_python": {k: env["head"][k] for k in ("command", "version")},
+                        "warnings_as_errors": env["warnings_as_errors"],
+                        "parity": {"passing_on_base": sum(r["status"] == "passed" for r in base_results.values()),
+                                   "passing_on_head": sum(r["status"] == "passed" for r in head_results.values()),
+                                   "lost": lost},
+                        "lock": lock}}
+
+
 # --- the checks --------------------------------------------------------------------------------
 
-def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed=0, tools=()):
+def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed=0, tools=(), env=None):
     """collect: more node IDs that must be collected (V2), such as a ticket's criteria_map tests.
     size: the fail-to-pass tests' size (V8); minimum: the changed-line coverage floor (V9); seed: V7's
-    shuffle; tools: which of coverage and diff_cover are importable."""
+    shuffle; tools: which of coverage and diff_cover are importable; env: V12's settings, from
+    environment()."""
     checks = {}
     git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
     with tempfile.TemporaryDirectory(prefix="aegis-testcheck-", ignore_cleanup_errors=True) as tmp:
@@ -612,6 +767,12 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
         if wanted:
             extract_base(root, base_ref, base_f2p)
             copy_head(root, head_f2p)  # its own copy: the head run may write files into head
+        base_env, head_env = tmp / "base-env", tmp / "head-env"
+        if env:
+            for d in (base_env, head_env):
+                d.mkdir()
+            extract_base(root, base_ref, base_env)
+            copy_head(root, head_env)
         runner = Runner(scratch)
         missing_tools = [name for mod, name in (("coverage", "coverage"), ("diff_cover", "diff-cover"))
                          if mod not in tools]
@@ -631,17 +792,24 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
             shutil.copy2(head / rel, base_f2p / rel)
         # Four independent runs at once: base; head, under coverage for V9; the new tests on base; and
         # the new tests repeated on head (V7, V8). The full head run also answers V2 (collected) and V4
-        # (passes), so the declared tests need no runs of their own.
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        # (passes), so the declared tests need no runs of their own. An env-upgrade adds two (V12):
+        # base under base_python, and head under head_python.
+        with ThreadPoolExecutor(max_workers=6) as pool:
             base_run = pool.submit(runner.pytest, base)
             head_run = pool.submit(runner.pytest, head, coverage_rc=rc)
             f2p_run = pool.submit(runner.pytest, base_f2p, f2p_files) if f2p_files else None
             repeat_run = pool.submit(runner.pytest, head_f2p, f2p_files, repeat_env) if f2p_files else None
+            if env:
+                base_env_run = pool.submit(runner.pytest, base_env, python=env["base"]["cmd"])
+                head_env_run = pool.submit(runner.pytest, head_env, WARNINGS_AS_ERRORS if env["warnings_as_errors"]
+                                           else (), python=env["head"]["cmd"])
             base_results, _ = base_run.result()
             head_results, head_errors = head_run.result()
             on_base = f2p_run.result() if f2p_run else ({}, [])
             if repeat_run:
                 repeat_run.result()
+            if env:
+                checks["V12"] = parity(env, base_env, head_env, base_env_run.result()[0], head_env_run.result()[0])
 
         must_collect = list(dict.fromkeys([*wanted, *collect]))
         if must_collect:
@@ -661,9 +829,7 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
         for v in ("V2", "V3", "V4", "V7", "V8"):
             checks.setdefault(v, {"status": "not checked", "details": "no --fail-to-pass IDs given"})
 
-        lost = {node: head_results.get(node, {"status": "missing"})["status"]
-                for node, r in sorted(base_results.items())
-                if r["status"] == "passed" and head_results.get(node, {}).get("status") != "passed"}
+        lost = lost_tests(base_results, head_results)
         checks["V5"] = {"status": "fail" if lost else "pass",
                         "details": {"passing_on_base": sum(r["status"] == "passed" for r in base_results.values()),
                                     "passing_on_head": sum(r["status"] == "passed" for r in head_results.values()),
@@ -674,6 +840,7 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
                             "details": f"{' and '.join(missing_tools)} not installed for {sys.executable}"}
         else:
             checks["V9"] = changed_coverage(root, base_ref, head, scratch, rc, minimum)
+        checks.setdefault("V12", {"status": "not checked", "details": "not an env-upgrade ticket"})
     return checks
 
 
@@ -706,9 +873,11 @@ def main(argv=None):
         size, minimum = None, 90
         seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2 ** 32)
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-        wanted, allowed, collect, v1 = list(args.fail_to_pass), list(args.allow_changed), [], None
+        wanted, allowed, collect, v1, env = list(args.fail_to_pass), list(args.allow_changed), [], None, None
         if args.ticket:
             ticket = load_ticket(root, args.ticket)
+            if ticket.get("kind") == "env-upgrade":
+                env = environment(root, ticket, args.ticket)
             if ticket.get("tests") is not None:
                 tests = ticket["tests"]
                 v1 = readiness(ticket)
@@ -726,7 +895,7 @@ def main(argv=None):
                 except ValueError:
                     raise SetupError(f"ticket {args.ticket}: tests.diff_coverage_min must be a number")
         checks = run(root, args.base, [norm(w) for w in wanted], [norm(a) for a in allowed],
-                     [norm(c) for c in collect], size, minimum, seed, tools)
+                     [norm(c) for c in collect], size, minimum, seed, tools, env)
         why = "no tests block in the ticket" if args.ticket else "no --ticket given"
         checks["V1"] = v1 or {"status": "not checked", "details": why}
         result["checks"] = {v: checks[v] for v in CHECKS}

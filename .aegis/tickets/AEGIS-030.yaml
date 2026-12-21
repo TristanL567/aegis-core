@@ -1,0 +1,35 @@
+id: AEGIS-030
+goal: An env-upgrade ticket is checked by outcome parity, the same tests passing under the old and the new environment, with lockfile changes limited to the packages the ticket names and new warning filters counted as test changes.
+context: >
+  Fifth ticket of epic AEGIS-E3. A runtime, dependency or image upgrade
+  changes no application code, so fail-to-pass mostly doesn't apply; the
+  report replaces it with outcome parity (V5 across environments). Parity is
+  meaningful only against a pinned environment, so the lockfile diff must be
+  reviewable and limited. Ignored deprecation warnings hide the next break,
+  so a new ignore filter is treated like a new skip.
+epic: AEGIS-E3
+depends_on: [AEGIS-029]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-030.yaml
+  - tools/aegis_testcheck.py
+  - evals/testcheck/
+  - .claude/skills/write-ticket/ticket-format.md
+must_not_touch:
+  - .claude/hooks/
+  - .claude/skills/validate/
+non_goals:
+  - Container image tests, IaC tests and canary runs (named in ticket-format.md as smoke or manual checks, not run by the script).
+  - Creating virtual environments or installing interpreters; the ticket names existing ones.
+  - Lock formats other than uv.lock and hashed requirements files.
+acceptance_criteria:
+  - "ticket-format.md documents an environment block for kind env-upgrade: base_python and head_python (paths or commands of existing interpreters), lock (path), allowed_changes (package names), and optional warnings_as_errors (default true), plus where image, IaC and canary checks go (smoke and manual_checks)."
+  - "V12 parity: the script runs the full suite on base with base_python and on head with head_python and fails when any test that passed on base fails, errors, is skipped or is missing on head, listing them."
+  - "V12 lock: comparing uv.lock (or a hashed requirements file) between base and head, any package whose version changed and isn't in allowed_changes fails the check, naming it."
+  - "V12 warnings: with warnings_as_errors, the head run uses -W error and pytest's filterwarnings = error. V6 flags a new ignore entry in filterwarnings (pyproject.toml, pytest.ini, setup.cfg, tox.ini) unless its file is in existing_tests_changed."
+  - "python evals/testcheck/test_testcheck.py covers: parity passing, a test that breaks only under head_python, an unlisted package change in uv.lock, a listed one, a new DeprecationWarning failing the head run, and a new filterwarnings ignore flagged by V6. The tests use two interpreters only if two are installed and are skipped with a reason otherwise."
+verify:
+  - uv run --no-project --with pytest --with coverage --with diff-cover python evals/testcheck/test_testcheck.py
+smoke: []
+manual_checks:
+  - Run one real upgrade ticket (for example a dependency bump in one of your repos) through the check and read its report.

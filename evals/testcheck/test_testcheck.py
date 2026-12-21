@@ -74,6 +74,65 @@ acceptance_criteria: [add(2, 3) returns 5]
 verify: [pytest]
 """
 
+BASE_VERSION = tuple(sys.version_info[:2])
+
+
+def other_python():
+    """(command, version) of an installed Python other than this one that uv can give pytest, or None.
+    uv never downloads an interpreter here."""
+    if not shutil.which("uv"):
+        return None
+    for version in ("3.14", "3.13", "3.12", "3.11", "3.10"):
+        if tuple(map(int, version.split("."))) == BASE_VERSION:
+            continue
+        command = f"uv run --no-project --no-python-downloads --python {version} --with pytest python"
+        p = subprocess.run(command.split() + ["-c", "import sys, pytest; print(*sys.version_info[:2])"],
+                           capture_output=True, text=True, cwd=tempfile.gettempdir())
+        if p.returncode == 0 and tuple(map(int, p.stdout.split())) == tuple(map(int, version.split("."))):
+            return command, version
+    return None
+
+
+def load_script():
+    sys.path.insert(0, str(SCRIPT.parent))
+    try:
+        import aegis_testcheck
+    finally:
+        sys.path.pop(0)
+    return aegis_testcheck
+
+
+OTHER = other_python()
+NEEDS_TWO = unittest.skipUnless(OTHER, "needs a second installed Python that uv can run pytest with")
+UV_LOCK = """version = 1
+requires-python = ">=3.10"
+
+[[package]]
+name = "requests"
+version = "{requests}"
+source = {{ registry = "https://pypi.org/simple" }}
+dependencies = [
+    {{ name = "urllib3" }},
+]
+
+[[package]]
+name = "urllib3"
+version = "{urllib3}"
+source = {{ registry = "https://pypi.org/simple" }}
+"""
+ENV_TICKET = """id: T-1
+goal: The project runs on the new Python.
+kind: env-upgrade
+acceptance_criteria:
+  - every test passing under the old Python passes under the new one
+environment:
+  base_python: '{base}'
+  head_python: {head}
+  lock: uv.lock
+  allowed_changes: [Requests]
+{extra}verify: [pytest]
+"""
+
 
 @unittest.skipUnless(shutil.which("git"), "git not installed")
 class TestCheck(unittest.TestCase):
@@ -141,6 +200,7 @@ class TestCheck(unittest.TestCase):
         for v in ("V2", "V3", "V4", "V5", "V6"):
             self.assertEqual(r["checks"][v]["status"], "pass", (v, r["checks"][v]))
         self.assertFalse(r["checks"]["V3"]["details"]["tests/test_calc.py::test_add_fix"]["weak"])
+        self.assertEqual(r["checks"]["V12"]["status"], "not checked", r["checks"]["V12"])
 
     def test_uncommitted_work_is_checked(self):
         self.fix(commit=False)
@@ -431,6 +491,133 @@ class TestCheck(unittest.TestCase):
         self.assertIn("diff-cover", json.dumps(v9["details"]))
         self.assertEqual(r["checks"]["V4"]["status"], "pass", r["checks"]["V4"])
         self.assertEqual(code, 0, r)
+
+    # --- V12 env-upgrade: parity across interpreters, lockfile, warnings ---------------------
+
+    def env_base(self, calc_extra="", tests=None):
+        """A base commit with uv.lock, and calc.py code that behaves differently on another Python."""
+        self.git("switch", "-q", "main")
+        self.write("calc.py", "import sys\nimport warnings\n\nOLD = sys.version_info[:2] == "
+                   f"{BASE_VERSION!r}\n\n" + CALC + calc_extra)
+        self.write("uv.lock", UV_LOCK.format(requests="2.31.0", urllib3="2.0.7"))
+        for rel, text in (tests or {}).items():
+            self.write(rel, text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "env base")
+        self.git("switch", "-qC", "work")
+
+    def env_ticket(self, extra=""):
+        self.ticket(ENV_TICKET.format(base=sys.executable, head=OTHER[0], extra=extra))
+
+    @NEEDS_TWO
+    def test_env_upgrade_parity_passes_with_listed_lock_change(self):
+        self.env_base()
+        self.write("uv.lock", UV_LOCK.format(requests="2.32.3", urllib3="2.0.7"))
+        self.env_ticket()
+        code, r, err = self.check("--ticket", "T-1")
+        v12 = r["checks"]["V12"]
+        self.assertEqual(v12["status"], "pass", (err, v12))
+        d = v12["details"]
+        self.assertEqual(d["base_python"]["version"].rsplit(".", 1)[0], "%d.%d" % BASE_VERSION, d)
+        self.assertEqual(d["head_python"]["version"].rsplit(".", 1)[0], OTHER[1], d)
+        self.assertEqual(d["parity"]["passing_on_base"], 2, d)
+        self.assertEqual(d["parity"]["lost"], {}, d)
+        self.assertEqual(d["lock"]["changed"], {"requests": [["2.31.0"], ["2.32.3"]]}, d)
+        self.assertEqual(d["lock"]["not_allowed"], [], d)
+        self.assertTrue(d["warnings_as_errors"])
+        self.assertEqual(code, 0, r)
+
+    @NEEDS_TWO
+    def test_env_upgrade_fails_on_test_broken_by_head_python_and_unlisted_lock_change(self):
+        # The same code and tests on both sides: base_python passes test_mul, head_python doesn't.
+        self.env_base("\n\ndef mul(a, b):\n    return a * b if OLD else None\n",
+                      {"tests/test_mul.py": "from calc import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"})
+        self.write("uv.lock", UV_LOCK.format(requests="2.32.3", urllib3="2.2.1"))
+        self.env_ticket()
+        code, r, err = self.check("--ticket", "T-1")
+        v12 = r["checks"]["V12"]
+        self.assertEqual(v12["status"], "fail", (err, v12))
+        self.assertEqual(v12["details"]["parity"]["lost"], {"tests/test_mul.py::test_mul": "failed"}, v12)
+        self.assertEqual(v12["details"]["lock"]["not_allowed"], ["urllib3"], v12)
+        self.assertEqual(r["checks"]["V5"]["status"], "pass", r["checks"]["V5"])  # one Python: nothing lost
+        self.assertEqual(code, 1)
+
+    @NEEDS_TWO
+    def test_env_upgrade_new_deprecation_warning_fails_head_and_new_ignore_is_flagged(self):
+        self.env_base("\n\ndef neg(a):\n    if not OLD:\n"
+                      "        warnings.warn('neg() is deprecated', DeprecationWarning)\n    return -a\n",
+                      {"tests/test_neg.py": "from calc import neg\n\n\ndef test_neg():\n    assert neg(2) == -2\n"})
+        # Hiding the warning: V6 flags the new ignore, and the head run still treats it as an error.
+        self.write("pytest.ini", "[pytest]\npythonpath = .\nfilterwarnings =\n    ignore::DeprecationWarning\n")
+        self.env_ticket()
+        code, r, err = self.check("--ticket", "T-1")
+        v12 = r["checks"]["V12"]
+        self.assertEqual(v12["status"], "fail", (err, v12))
+        self.assertEqual(v12["details"]["parity"]["lost"], {"tests/test_neg.py::test_neg": "failed"}, v12)
+        v6 = r["checks"]["V6"]
+        self.assertEqual(v6["status"], "fail", v6)
+        self.assertEqual([(f["path"], f["problem"]) for f in v6["details"]["flagged"]],
+                         [("pytest.ini", "new filterwarnings ignore: ignore::DeprecationWarning")], v6)
+        self.assertEqual(code, 1)
+        # Listed in existing_tests_changed and without warnings as errors, both pass.
+        self.env_ticket("  warnings_as_errors: false\ntests:\n  manual:\n    AC1: parity is V12\n"
+                        "  existing_tests_changed:\n    - path: pytest.ini\n      reason: a known warning\n")
+        code, r, err = self.check("--ticket", "T-1")
+        self.assertEqual(r["checks"]["V12"]["status"], "pass", (err, r["checks"]["V12"]))
+        self.assertFalse(r["checks"]["V12"]["details"]["warnings_as_errors"])
+        self.assertEqual(r["checks"]["V6"]["status"], "pass", r["checks"]["V6"])
+        self.assertEqual(code, 0, r)
+
+    def test_env_upgrade_ticket_errors_are_setup_errors(self):
+        """Caught before any test runs, so this needs no second Python."""
+        cases = {
+            "environment": ENV_TICKET.split("environment:")[0] + "verify: [pytest]\n",
+            "no-such-python": ENV_TICKET.format(base=sys.executable, head="no-such-python-xyz", extra=""),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.ticket(text)
+                code, r, _ = self.check("--ticket", "T-1")
+                self.assertEqual(code, 2, r)
+                self.assertIn(name, r["error"])
+
+    def test_lock_diff_reads_uv_lock_and_hashed_requirements(self):
+        tc = load_script()
+        d = tc.lock_diff(UV_LOCK.format(requests="2.31.0", urllib3="2.0.7"),
+                         UV_LOCK.format(requests="2.31.0", urllib3="2.2.1"), "uv.lock", ["requests"])
+        self.assertEqual(d["changed"], {"urllib3": [["2.0.7"], ["2.2.1"]]})
+        self.assertEqual(d["not_allowed"], ["urllib3"])
+        base = ("requests==2.31.0 \\\n    --hash=sha256:aa\n"
+                "Urllib3==2.0.7 ; python_version >= \"3.8\" \\\n    --hash=sha256:bb\n")
+        head = ("requests==2.32.3 \\\n    --hash=sha256:cc\n"
+                "urllib3==2.0.7 ; python_version >= \"3.8\" \\\n    --hash=sha256:bb\n"
+                "idna==3.6 \\\n    --hash=sha256:dd\n")
+        d = tc.lock_diff(base, head, "requirements.txt", ["Requests"])
+        self.assertEqual(d["changed"], {"idna": [[], ["3.6"]], "requests": [["2.31.0"], ["2.32.3"]]})
+        self.assertEqual(d["not_allowed"], ["idna"])
+
+    def test_new_filterwarnings_ignore_is_flagged_in_each_config_file(self):
+        tc = load_script()
+        base, head = Path(self.tmp.name) / "b", Path(self.tmp.name) / "h"
+        configs = {  # file: (text, the ignore entry head adds in place of {})
+            "pyproject.toml": ('[tool.pytest.ini_options]\nfilterwarnings = [\n    "error",\n{}]\n',
+                               '    "ignore::UserWarning",\n'),
+            "setup.cfg": ("[tool:pytest]\nfilterwarnings =\n    error\n{}", "    ignore:old:DeprecationWarning\n"),
+            "tox.ini": ("[pytest]\nfilterwarnings = error\n{}", "    ignore::ResourceWarning\n"),
+        }
+        for rel, (text, added) in configs.items():
+            for tree, extra in ((base, ""), (head, added)):
+                (tree / "sub").mkdir(parents=True, exist_ok=True)
+                (tree / "sub" / rel).write_text(text.format(extra), encoding="utf-8")
+        flagged = tc.integrity(base, head, [])["details"]["flagged"]
+        self.assertEqual(sorted((f["path"], f["problem"]) for f in flagged), [
+            ("sub/pyproject.toml", "new filterwarnings ignore: ignore::UserWarning"),
+            ("sub/setup.cfg", "new filterwarnings ignore: ignore:old:DeprecationWarning"),
+            ("sub/tox.ini", "new filterwarnings ignore: ignore::ResourceWarning"),
+        ])
+        result = tc.integrity(base, head, ["sub/setup.cfg", "sub/tox.ini", "sub/pyproject.toml"])
+        self.assertEqual(result["status"], "pass", result)
+        self.assertEqual(len(result["details"]["allowed"]), 3)
 
     def test_without_pytest_nothing_is_checked(self):
         bare = Path(self.tmp.name) / "bare-venv"  # a fresh venv has no pytest
