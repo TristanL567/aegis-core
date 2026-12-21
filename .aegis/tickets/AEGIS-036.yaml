@@ -1,0 +1,50 @@
+id: AEGIS-036
+goal: AGENTS.md, as connected repos receive it, sends agents to the repo's own architecture docs and keeps them current, limits the test check to pytest repos, and states exit 2, the refactor rule and a Tests line in the report.
+context: >
+  Review of the AGENTS.md block that the bootstrap copies into connected repos
+  (2026-12-21, after PR #16). It covers the workflow but:
+  (1) never tells an agent to read the repo's own knowledge (the text outside
+  the aegis block, README, architecture docs, DESIGN.md) before ticketing, or
+  to update it when a change alters what it describes;
+  (2) the test check is pytest-only, so in a repo tested otherwise a feature
+  or bug ticket is FIXES_REQUIRED without a tests block and BLOCKED with one
+  (the script exits 2), and every such ticket gets stuck;
+  (3) step 3 doesn't say what exit 2 means;
+  (4) the refactor rule (no test changes) lives only in the validator;
+  (5) the completion report has no line for the test check, though the
+  validator reports one. The human asked to ticket all five.
+  AGENTS.md is always loaded, so additions stay small.
+epic: null
+depends_on: []
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-036.yaml
+  - AGENTS.md
+  - .claude/skills/validate/SKILL.md
+  - .claude/skills/write-ticket/ticket-format.md
+must_not_touch:
+  - tools/
+  - .claude/hooks/
+  - .githooks/
+non_goals:
+  - Supporting test runners other than pytest in the script.
+  - The post-commit guard (AEGIS-034).
+  - Claude-app-specific advice (side sessions and .claude/ edits).
+acceptance_criteria:
+  - "AGENTS.md loop step 1 tells the agent to read the repo's own docs first (the rules outside the aegis block, README, architecture docs, DESIGN.md), and a rule says a ticket that changes what those docs describe updates them, inside its allowed_areas."
+  - "AGENTS.md step 3 runs tools/aegis_testcheck.py only in a repo whose tests run with pytest; elsewhere the tests block still maps criteria to tests and the ticket's verify commands run them."
+  - "validate/SKILL.md runs the test check only for a pytest repo (pytest configured in pyproject.toml, pytest.ini, setup.cfg or tox.ini, or a conftest.py), and otherwise reports Tests: not applicable (not a pytest repo) instead of FIXES_REQUIRED or BLOCKED; ticket-format.md says the same about the tests block."
+  - "AGENTS.md step 3 says exit 2 means the check could not run: fix the setup, or stop and say why."
+  - "AGENTS.md states that a refactor changes no tests, conftest or snapshots."
+  - "The completion report template has a Tests line: each check's result, or not applicable."
+  - "AGENTS.md stays at most 1060 words (974 before); the aegis:begin and aegis:end markers stay the first and last lines."
+verify:
+  - grep -q "pytest" AGENTS.md
+  - grep -q "refactor" AGENTS.md
+  - grep -q "^Tests:" AGENTS.md
+  - grep -q "not a pytest repo" .claude/skills/validate/SKILL.md
+  - python -c "import sys; t=open('AGENTS.md',encoding='utf-8').read(); n=len(t.split()); print(n); l=t.strip().splitlines(); sys.exit(n>1060 or l[0]!='<!-- aegis:begin -->' or l[-1]!='<!-- aegis:end -->')"
+  - python evals/hooks/test_guard.py
+smoke: []
+manual_checks:
+  - Read the changed AGENTS.md as an agent new to a connected repo would, and check the architecture-docs rule says what you want.

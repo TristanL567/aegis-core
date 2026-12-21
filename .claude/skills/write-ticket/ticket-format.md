@@ -63,6 +63,12 @@ node IDs relative to the repo root (`tests/test_x.py::test_name`, or a file or
 class to mean every test in it). `tools/aegis_testcheck.py --ticket <ID>`
 reads it.
 
+The script runs only in a pytest repo: pytest configured in `pyproject.toml`,
+`pytest.ini`, `setup.cfg` or `tox.ini`, or a `conftest.py`. Elsewhere the
+block still maps every criterion, with test IDs in the repo runner's own form,
+the ticket's `verify` commands run those tests, and the validator reports the
+check as not applicable (not a pytest repo).
+
 ```yaml
 tests:
   criteria_map:               # criterion ID -> the tests that check it
