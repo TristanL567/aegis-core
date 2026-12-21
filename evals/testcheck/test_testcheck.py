@@ -253,6 +253,17 @@ class TestCheck(unittest.TestCase):
                 self.assertEqual(r["checks"]["V6"]["status"], "pass", (name, r["checks"]["V6"]))
                 self.assertTrue(r["checks"]["V6"]["details"]["allowed"], name)
 
+    def test_file_written_by_a_test_is_not_flagged_by_v6(self):
+        self.fix()
+        self.write("tests/test_calc.py", TESTS + NEW_TEST.replace(
+            "    assert", "    import pathlib\n    snap = pathlib.Path(__file__).parent / '__snapshots__'\n"
+            "    snap.mkdir(exist_ok=True)\n    (snap / 'written.ambr').write_text('x')\n    assert"))
+        code, r, err = self.check("--fail-to-pass", FIX_ID)
+        self.assertEqual(r["checks"]["V4"]["status"], "pass", (err, r["checks"]["V4"]))
+        self.assertEqual(r["checks"]["V6"]["status"], "pass", r["checks"]["V6"])
+        self.assertEqual(r["checks"]["V6"]["details"]["allowed"], [], r["checks"]["V6"])
+        self.assertEqual(code, 0, r)
+
     def test_conftest_and_snapshot_changes_fail_v6(self):
         self.write("tests/conftest.py", "")
         self.write("tests/__snapshots__/test_calc.ambr", "x\n")
@@ -361,6 +372,23 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("T-404", r["error"])
 
+    def test_malformed_tests_block_is_a_setup_error(self):
+        cases = {
+            "criteria_map": FULL_TICKET.replace("    AC1: [tests/test_calc.py::test_add_fix]\n",
+                                                "    - tests/test_calc.py::test_add_fix\n"),
+            "manual": FULL_TICKET.replace("  manual:\n    AC2: a human reads the README\n",
+                                          "  manual: [a human reads the README]\n"),
+            "existing_tests_changed": FULL_TICKET.replace("    - path: tests/test_calc.py\n      reason", "    - reason"),
+        }
+        for field, text in cases.items():
+            with self.subTest(field):
+                self.assertNotEqual(text, FULL_TICKET)
+                self.ticket(text)
+                code, r, err = self.check("--ticket", "T-1")
+                self.assertEqual(code, 2, err)
+                self.assertIn(f"tests.{field}", r["error"])
+                self.assertTrue(all(c["status"] == "not checked" for c in r["checks"].values()), r)
+
     def test_every_repo_ticket_parses(self):
         """The reader handles every ticket AEGIS itself has written."""
         sys.path.insert(0, str(SCRIPT.parent))
@@ -441,10 +469,10 @@ class TestCheck(unittest.TestCase):
                                     for b in v8["details"]["blocked"]), v8)
                 self.assertEqual(code, 1)
 
-    def test_medium_test_reaching_localhost_passes_v8(self):
+    def test_medium_test_sleeping_and_reaching_localhost_passes_v8(self):
         self.fix()
         self.write("tests/test_calc.py", TESTS + (
-            "\n\ndef test_add_fix():\n    import socket\n    assert add(2, 3) == 5\n"
+            "\n\ndef test_add_fix():\n    import socket, time\n    assert add(2, 3) == 5\n    time.sleep(0.01)\n"
             "    server = socket.socket()\n    server.bind(('127.0.0.1', 0))\n    server.listen(1)\n"
             "    client = socket.create_connection(server.getsockname(), timeout=5)\n"
             "    client.close()\n    server.close()\n"))
@@ -567,6 +595,46 @@ class TestCheck(unittest.TestCase):
         self.assertFalse(r["checks"]["V12"]["details"]["warnings_as_errors"])
         self.assertEqual(r["checks"]["V6"]["status"], "pass", r["checks"]["V6"])
         self.assertEqual(code, 0, r)
+
+    def test_env_upgrade_with_no_test_passing_on_base_fails_v12(self):
+        """One Python for both sides: base_python collects nothing, so parity would prove nothing."""
+        self.git("switch", "-q", "main")
+        self.write("calc.py", "import sys\n\nif sys.version_info[:2] == " f"{BASE_VERSION!r}:\n"
+                   "    raise ImportError('needs the new Python')\n" + CALC)
+        self.write("Pipfile.lock", '{"default": {"requests": {"version": "==2.31.0"}}}\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "env base")
+        self.git("switch", "-qC", "work")
+        self.write("Pipfile.lock", '{"default": {"requests": {"version": "==2.32.3"}}}\n')
+        self.ticket(ENV_TICKET.format(base=sys.executable, head=f"'{sys.executable}'", extra="")
+                    .replace("lock: uv.lock", "lock: Pipfile.lock"))
+        code, r, err = self.check("--ticket", "T-1")
+        v12 = r["checks"]["V12"]
+        self.assertEqual(v12["status"], "fail", (err, v12))
+        d = v12["details"]
+        self.assertEqual(d["parity"]["passing_on_base"], 0, d)
+        self.assertIn("no test passed on base under base_python", json.dumps(d["problems"]), d)
+        self.assertIn("needs the new Python", json.dumps(d["collection_errors"]["base"]), d)
+        self.assertEqual(d["lock"]["status"], "not checked", d)
+        self.assertIn("Pipfile.lock", d["lock"]["details"], d)
+        self.assertEqual(code, 1)
+
+    def test_lock_in_an_unread_format_leaves_v12_not_checked(self):
+        tc = load_script()
+        base, head = Path(self.tmp.name) / "b", Path(self.tmp.name) / "h"
+        for tree, version in ((base, "2.31.0"), (head, "2.32.3")):
+            tree.mkdir()
+            (tree / "poetry.lock").write_text(f'[[package]]\nname = "requests"\nversion = "{version}"\n',
+                                              encoding="utf-8")
+        env = {"lock": "poetry.lock", "allowed": [], "warnings_as_errors": True,
+               "base": {"command": "py", "version": "3.10.0"}, "head": {"command": "py", "version": "3.14.0"}}
+        passed = ({"tests/test_a.py::test_a": {"status": "passed", "text": ""}}, [])
+        v12 = tc.parity(env, base, head, passed, passed)
+        self.assertEqual(v12["status"], "not checked", v12)
+        self.assertEqual(v12["details"]["lock"]["status"], "not checked", v12)
+        self.assertEqual(v12["details"]["parity"]["lost"], {}, v12)
+        lost = tc.parity(env, base, head, passed, ({}, []))
+        self.assertEqual(lost["status"], "fail", lost)
 
     def test_env_upgrade_ticket_errors_are_setup_errors(self):
         """Caught before any test runs, so this needs no second Python."""

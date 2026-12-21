@@ -27,8 +27,8 @@ Checks (the head is the working tree, committed or not):
       time in a new order shuffled from one seed (--seed, else random; in the
       report); any failure, error, skip or rerun fails, and nothing is retried
   V8  in those runs, a ticket's size small blocks socket connections and
-      time.sleep, and medium allows connections to localhost only; a blocked
-      call fails, named. Not checked without a size or for large
+      time.sleep, and medium allows time.sleep and connections to localhost
+      only; a blocked call fails, named. Not checked without a size or for large
   V9  with coverage.py and diff-cover importable, the head run goes under
       branch coverage and diff-cover's changed-line coverage against base
       must reach the ticket's diff_coverage_min (default 90); without either
@@ -36,14 +36,17 @@ Checks (the head is the working tree, committed or not):
   V12 env-upgrade only: the full suite runs on base under base_python and on
       head under head_python (with warnings_as_errors, the default, under
       -W error and filterwarnings = error); every test passing on base must
-      pass on head. The lock file (uv.lock, or a requirements file pinned with
-      ==) may change only the versions of packages in allowed_changes. The
-      interpreters must exist and have pytest; none is ever created
+      pass on head, and at least one must pass on base. The lock file (uv.lock,
+      or a .txt or .in requirements file pinned with ==) may change only the
+      versions of packages in allowed_changes; another lock file is not read,
+      and leaves V12 not checked unless parity fails. The interpreters must
+      exist and have pytest; none is ever created
 
 It uses only the standard library and runs `<this python> -m pytest`. Base and
 head are copied into temporary directories, so the repo's git state and files
 never change. Results are read per test from JUnit XML. Exit 0 when every
-check passes, 1 when one fails, 2 on a usage or setup error. A ticket without
+check passes, 1 when one fails, 2 on a usage or setup error (a malformed tests
+block included). V6 compares the trees before any test runs. A ticket without
 a tests block runs V5, V6 and V9 only, and V12 if it is an env-upgrade.
 """
 import argparse
@@ -146,7 +149,9 @@ if REPEAT:
         def sleep(seconds):
             block(f"time.sleep({seconds!r})")
 
-        socket.socket.connect, socket.socket.connect_ex, time.sleep = connect, connect_ex, sleep
+        socket.socket.connect, socket.socket.connect_ex = connect, connect_ex
+        if REPEAT["size"] == "small":
+            time.sleep = sleep
 '''
 RUNS = 5  # V7: how often the fail-to-pass tests run on head
 SIZES = ("small", "medium", "large")
@@ -560,6 +565,12 @@ def load_ticket(root, tid):
     tests = ticket.get("tests")
     if tests is not None and not isinstance(tests, dict):
         raise SetupError(f"ticket {tid}: tests must be a mapping")
+    for field in ("criteria_map", "manual") if tests else ():
+        if tests.get(field) is not None and not isinstance(tests[field], dict):
+            raise SetupError(f"ticket {tid}: tests.{field} must be a mapping of criterion IDs")
+    for e in as_list(tests.get("existing_tests_changed")) if tests else ():
+        if isinstance(e, list) or isinstance(e, dict) and not e.get("path"):
+            raise SetupError(f"ticket {tid}: every tests.existing_tests_changed entry needs a path")
     return ticket
 
 
@@ -647,10 +658,16 @@ def package(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def lock_format(path):
+    """uv for uv.lock, requirements for a .txt or .in file, else None: a format V12 doesn't read."""
+    name = path.rsplit("/", 1)[-1]
+    return "uv" if name == "uv.lock" else "requirements" if name.endswith((".txt", ".in")) else None
+
+
 def lock_versions(text, path):
-    """{package: sorted versions} of uv.lock (a *.lock file), else of a requirements file pinned with ==."""
+    """{package: sorted versions} of uv.lock, or of a requirements file pinned with ==."""
     out = {}
-    if path.endswith(".lock"):
+    if lock_format(path) == "uv":
         for block in re.split(r"^\[\[package\]\][ \t]*$", text, flags=re.M)[1:]:
             block = re.split(r"^\[", block, maxsplit=1, flags=re.M)[0]  # up to the package's next table
             name = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
@@ -667,6 +684,9 @@ def lock_versions(text, path):
 
 def lock_diff(base_text, head_text, path, allowed):
     """Packages whose versions differ between base and head, and those of them not in allowed."""
+    if lock_format(path) is None:
+        return {"path": path, "status": "not checked",
+                "details": f"{path}: only uv.lock and requirements files (.txt, .in) are read"}
     base, head = lock_versions(base_text, path), lock_versions(head_text, path)
     allowed = {package(a) for a in allowed}
     changed = {n: [base.get(n, []), head.get(n, [])] for n in sorted(set(base) | set(head))
@@ -726,9 +746,13 @@ def lost_tests(base_results, head_results):
             if r["status"] == "passed" and head_results.get(node, {}).get("status") != "passed"}
 
 
-def parity(env, base_tree, head_tree, base_results, head_results):
-    """V12 from the runs under base_python and head_python, and the lock file in both trees."""
+def parity(env, base_tree, head_tree, base_run, head_run):
+    """V12 from the runs, (results, collection errors), under base_python and head_python, and the lock
+    file in both trees."""
+    (base_results, base_errors), (head_results, head_errors) = base_run, head_run
     lost = lost_tests(base_results, head_results)
+    passing = sum(r["status"] == "passed" for r in base_results.values())
+    problems = [] if passing else ["no test passed on base under base_python, so parity proves nothing"]
     lock = "no lock given"
     if env["lock"]:
         b, h = base_tree / env["lock"], head_tree / env["lock"]
@@ -736,14 +760,19 @@ def parity(env, base_tree, head_tree, base_results, head_results):
             raise SetupError(f"environment.lock {env['lock']} is in neither base nor head")
         b, h = (p.read_text(encoding="utf-8", errors="replace") if p.is_file() else "" for p in (b, h))
         lock = lock_diff(b, h, env["lock"], env["allowed"])
-    bad = lost or (isinstance(lock, dict) and lock["not_allowed"])
-    return {"status": "fail" if bad else "pass",
+    bad = lost or problems or (isinstance(lock, dict) and lock.get("not_allowed"))
+    unread = isinstance(lock, dict) and lock.get("status") == "not checked"
+    return {"status": "fail" if bad else "not checked" if unread else "pass",
             "details": {"base_python": {k: env["base"][k] for k in ("command", "version")},
                         "head_python": {k: env["head"][k] for k in ("command", "version")},
                         "warnings_as_errors": env["warnings_as_errors"],
-                        "parity": {"passing_on_base": sum(r["status"] == "passed" for r in base_results.values()),
+                        "parity": {"passing_on_base": passing,
                                    "passing_on_head": sum(r["status"] == "passed" for r in head_results.values()),
                                    "lost": lost},
+                        "problems": problems,
+                        "collection_errors": {side: [{"module": e["classname"] or e["name"], "text": e["text"][-300:]}
+                                                     for e in errors]
+                                              for side, errors in (("base", base_errors), ("head", head_errors))},
                         "lock": lock}}
 
 
@@ -764,6 +793,7 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
             d.mkdir()
         extract_base(root, base_ref, base)
         copy_head(root, head)
+        checks["V6"] = integrity(base, head, allowed)  # before any run writes into the trees
         if wanted:
             extract_base(root, base_ref, base_f2p)
             copy_head(root, head_f2p)  # its own copy: the head run may write files into head
@@ -809,7 +839,7 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
             if repeat_run:
                 repeat_run.result()
             if env:
-                checks["V12"] = parity(env, base_env, head_env, base_env_run.result()[0], head_env_run.result()[0])
+                checks["V12"] = parity(env, base_env, head_env, base_env_run.result(), head_env_run.result())
 
         must_collect = list(dict.fromkeys([*wanted, *collect]))
         if must_collect:
@@ -834,7 +864,6 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
                         "details": {"passing_on_base": sum(r["status"] == "passed" for r in base_results.values()),
                                     "passing_on_head": sum(r["status"] == "passed" for r in head_results.values()),
                                     "lost": lost}}
-        checks["V6"] = integrity(base, head, allowed)
         if missing_tools:
             checks["V9"] = {"status": "not checked",
                             "details": f"{' and '.join(missing_tools)} not installed for {sys.executable}"}

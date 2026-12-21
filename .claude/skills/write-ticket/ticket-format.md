@@ -98,18 +98,22 @@ tests:
   on the base. A bug ticket without both fails V1.
 - `existing_tests_changed`: the only test files, conftest files or snapshots
   whose changes are not flagged by the test-integrity check (V6); a
-  directory ends with `/`.
+  directory ends with `/`. V6 compares base and head before any test runs,
+  so a file a test writes isn't a change.
 - `size`: how isolated the `fail_to_pass` tests are (V8). In `small`, any
   socket connection and `time.sleep` raise and fail V8, naming the call;
-  `medium` allows connections to localhost only; `large` allows anything.
+  `medium` allows `time.sleep` and connections to localhost only; `large`
+  allows anything.
   No `size` or `large` leaves V8 not checked.
 - `diff_coverage_min`: the percent of changed lines, branches included, the
   whole suite must cover on the head (V9). Default 90, also for a ticket
   without a tests block.
 
 The script uses `fail_to_pass` and `existing_tests_changed` as it would
-`--fail-to-pass` and `--allow-changed`. A ticket without a tests block runs
-only V5, V6 and V9, plus V12 for kind `env-upgrade`.
+`--fail-to-pass` and `--allow-changed`. A `criteria_map` or `manual` that
+isn't a mapping, or an `existing_tests_changed` entry without `path`, is a
+setup error (exit 2), named, before any test runs. A ticket without a tests
+block runs only V5, V6 and V9, plus V12 for kind `env-upgrade`.
 
 Three checks need more than one run:
 
@@ -155,12 +159,16 @@ environment:
   ticket without both fields.
 - V12 runs the full suite on the base under `base_python` and on the head
   under `head_python`. Any test that passed on the base and fails, errors,
-  is skipped or is missing on the head fails V12, listed. The report gives
-  both interpreters' versions.
+  is skipped or is missing on the head fails V12, listed. So does a base
+  run under `base_python` in which no test passes, since parity would then
+  prove nothing. The report gives both interpreters' versions and both
+  runs' collection errors.
 - `lock`: V12 compares the file between base and head. Any package whose
   version changed, was added or was removed and isn't in `allowed_changes`
   fails V12, named; names compare case- and `-_.`-insensitively. Without
-  `lock`, only parity is checked. Other lock formats are not read.
+  `lock`, only parity is checked. Only a file named `uv.lock` or a `.txt` or
+  `.in` requirements file is read; any other lock is reported as not
+  checked, and so is V12 unless parity fails it.
 - `warnings_as_errors`: the head run uses `-W error` and
   `filterwarnings = error`, which replaces the project's own filters, so a
   warning the new environment raises fails its test. With `false` the

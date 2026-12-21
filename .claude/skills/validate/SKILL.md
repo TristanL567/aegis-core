@@ -48,8 +48,9 @@ started. Work only inside that worktree.
    under `Tests:`. A `fail` is blocking; list a `not checked` one under
    "Not checked"; a weak red (V3) is a non-blocking finding. Exit 2 is a
    setup error, such as a Python without pytest: `BLOCKED`, unless the
-   change caused it. A feature or bug ticket without a `tests` block, or an
-   env-upgrade ticket without an `environment` block, is `FIXES_REQUIRED`.
+   change caused it. A feature or bug ticket without a `tests` block is
+   `FIXES_REQUIRED`, and so is an env-upgrade ticket without an
+   `environment` block, even though the script exits 2 for it.
    For kind `refactor`, any change to a test, conftest or snapshot is
    blocking, listed or not.
 6. **Run the `smoke` steps**, if any, in an environment private to the
