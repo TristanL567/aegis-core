@@ -2,12 +2,16 @@
 
 Usage, inside the repo:
   python tools/aegis_testcheck.py --base <ref> [--ticket <ID>] [--fail-to-pass <node ID> ...]
-                                  [--allow-changed <path> ...] [--seed <n>] [--json <file>]
+                                  [--allow-changed <path> ...] [--seed <n>] [--json <file>] [--quick]
 
 --ticket reads .aegis/tickets/<ID>.yaml: its tests block's fail_to_pass and
 existing_tests_changed paths are added to --fail-to-pass and --allow-changed,
 its size and diff_coverage_min drive V8 and V9, and a kind env-upgrade
 ticket's environment block drives V12.
+
+--quick, for use while coding, runs only V1, V2, V3, V4 and V6, in at most two
+pytest runs of the declared tests alone; V4 then covers the criteria_map tests
+too. It never replaces the full check, which a quick pass says is still needed.
 
 Checks (the head is the working tree, committed or not):
   V1  the ticket is ready: every acceptance criterion (plain strings are AC1,
@@ -68,12 +72,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 CHECKS = ("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V12")
+FULL_ONLY = ("V5", "V7", "V8", "V9", "V12")  # not checked with --quick
 RANK = {"passed": 0, "skipped": 1, "failed": 2, "error": 3}
 # A red that is only an import failure: the failure message itself, not any mention in a traceback.
 WEAK = re.compile(r"(?:collection failure\n)?(?:ImportError|ModuleNotFoundError)\b")
 SKIPS = {"skip", "skipif", "xfail", "skipIf", "skipUnless", "expectedFailure"}
 # Loaded into pytest with -p: tags each JUnit test case with its node ID, and for V7 and V8 repeats the
 # fail-to-pass tests in shuffled order, records every non-pass, and blocks calls a test's size forbids.
+# For --quick it keeps only the declared tests.
 PLUGIN = '''\
 import json, os, random, socket, time
 import pytest
@@ -82,17 +88,24 @@ import pytest
 def pytest_runtest_setup(item):
     item.user_properties.append(("aegis_nodeid", item.nodeid))
 
+def belongs(node, ids):
+    return any(node == w or node.startswith(w + "[") or node.startswith(w + "::") for w in ids)
+
+# --quick: the only tests to run.
+ONLY = json.loads(os.environ.get("AEGIS_TESTCHECK_ONLY") or "null")
+if ONLY:
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(items):
+        items[:] = [i for i in items if belongs(i.nodeid, ONLY)]
+
 # V7 and V8: set only for the repeated run of the fail-to-pass tests.
 REPEAT = json.loads(os.environ.get("AEGIS_TESTCHECK_REPEAT") or "null")
 if REPEAT:
     schedule, reports, blocked, current = [], [], [], [None]
 
-    def wanted(node):
-        return any(node == w or node.startswith(w + "[") or node.startswith(w + "::") for w in REPEAT["wanted"])
-
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(items):
-        chosen, rng = [i for i in items if wanted(i.nodeid)], random.Random(REPEAT["seed"])
+        chosen, rng = [i for i in items if belongs(i.nodeid, REPEAT["wanted"])], random.Random(REPEAT["seed"])
         items[:] = []
         for run in range(1, REPEAT["runs"] + 1):
             order = chosen[:]
@@ -285,12 +298,12 @@ def decorator_skips(decorators):
     return out
 
 
-def module_skips(tree):
-    """Skip markers that apply to every test in the module: pytestmark = ..."""
-    out = set()
+def module_marks(tree):
+    """The markers that apply to every test in the module: pytestmark = ..."""
+    out = []
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in stmt.targets):
-            out |= decorator_skips([stmt.value])
+            out += stmt.value.elts if isinstance(stmt.value, (ast.List, ast.Tuple)) else [stmt.value]
     return out
 
 
@@ -308,19 +321,30 @@ def count_asserts(fn):
 
 
 def tests_in(text):
-    """{test name: (assert count, skip markers)} for a test module."""
+    """({test name: (assert count, skip markers by place)}, every place) for a test module. A place is
+    the scope, "" for the module, "TestX::" for a class or the test's name, with the marker's code."""
     tree = ast.parse(text)
-    file_skips = module_skips(tree)
-    out = {}
+    out, places = {}, set()
+
+    def marks(scope, decorators):
+        found = {(scope, ast.dump(d)): decorator_skips([d]) for d in decorators}
+        places.update(found)
+        return found
 
     def visit(body, prefix, inherited):
         for node in body:
             if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-                visit(node.body, f"{prefix}{node.name}::", inherited | decorator_skips(node.decorator_list))
+                scope = f"{prefix}{node.name}::"
+                visit(node.body, scope, {**inherited, **marks(scope, node.decorator_list)})
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-                out[prefix + node.name] = (count_asserts(node), inherited | decorator_skips(node.decorator_list))
-    visit(tree.body, "", file_skips)
-    return out
+                name = prefix + node.name
+                out[name] = (count_asserts(node), {**inherited, **marks(name, node.decorator_list)})
+    visit(tree.body, "", marks("", module_marks(tree)))
+    return out, places
+
+
+def skip_names(marks):
+    return set().union(*marks.values())
 
 
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'')
@@ -378,21 +402,22 @@ def integrity(base_tree, head_tree, allowed):
         if not is_test_file(rel):
             continue
         try:
-            before = tests_in(read(b)) if b else {}
-            after = tests_in(read(h)) if h else {}
+            before, on_base = tests_in(read(b)) if b else ({}, set())
+            after, _ = tests_in(read(h)) if h else ({}, set())
         except SyntaxError as exc:
             findings.append({"path": rel, "problem": f"could not parse: {exc.msg} (line {exc.lineno})"})
             continue
-        for name, (asserts, skips) in before.items():
+        for name, (asserts, marks) in before.items():
             if name not in after:
                 findings.append({"path": rel, "test": name, "problem": "test deleted"})
                 continue
-            new_asserts, new_skips = after[name]
+            new_asserts, skips, new_skips = after[name][0], skip_names(marks), skip_names(after[name][1])
             if new_asserts < asserts:
                 findings.append({"path": rel, "test": name, "problem": f"asserts {asserts} -> {new_asserts}"})
             if new_skips - skips:
                 findings.append({"path": rel, "test": name, "problem": f"new {', '.join(sorted(new_skips - skips))}"})
-        for name, (_, skips) in after.items():
+        for name, (_, marks) in after.items():  # a marker its class or module had on base isn't new
+            skips = skip_names({place: m for place, m in marks.items() if place not in on_base})
             if name not in before and skips:
                 findings.append({"path": rel, "test": name, "problem": f"new test is {', '.join(sorted(skips))}"})
 
@@ -783,6 +808,60 @@ def parity(env, base_tree, head_tree, base_run, head_run):
 
 # --- the checks --------------------------------------------------------------------------------
 
+def declared(wanted, collect, on_base, on_head, green_too=()):
+    """V2, V3 and V4 of the wanted tests from two runs, (results, collection errors). collect: more tests
+    that V2 must find; green_too: more tests that V4 must see pass."""
+    checks, must_collect = {}, list(dict.fromkeys([*wanted, *collect]))
+    if must_collect:
+        missing = [w for w in must_collect if not any(matches(n, w) for n in on_head[0])]
+        checks["V2"] = {"status": "fail" if missing else "pass", "details": {"missing": missing}}
+    if wanted:
+        red = {}
+        for w in wanted:
+            status, text = outcome(w, *on_base)
+            red[w] = {"base": status, "red": status in ("failed", "error"),
+                      "weak": status in ("failed", "error") and bool(WEAK.match(text))}
+        checks["V3"] = {"status": "pass" if all(v["red"] for v in red.values()) else "fail", "details": red}
+    green = {w: {"head": outcome(w, *on_head)[0]} for w in dict.fromkeys([*wanted, *green_too])}
+    if green:
+        checks["V4"] = {"status": "pass" if all(v["head"] == "passed" for v in green.values()) else "fail",
+                        "details": green}
+    return checks
+
+
+def run_quick(root, base_ref, wanted, allowed, collect):
+    """--quick: V2, V3, V4 and V6, running only the wanted tests on base and those and collect on head."""
+    git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
+    with tempfile.TemporaryDirectory(prefix="aegis-testcheck-", ignore_cleanup_errors=True) as tmp:
+        base, head, scratch = (Path(tmp) / d for d in ("base", "head", "scratch"))
+        for d in (base, head, scratch):
+            d.mkdir()
+        extract_base(root, base_ref, base)
+        copy_head(root, head)
+        v6 = integrity(base, head, allowed)  # before the tests' files are copied into base
+        runner = Runner(scratch)
+
+        def only(tree, ids):
+            paths = declared_files(head, ids)
+            # Without the flag, one module that can't be imported would stop the other modules' tests.
+            return runner.pytest(tree, [*paths, "--continue-on-collection-errors"],
+                                 {"AEGIS_TESTCHECK_ONLY": json.dumps(ids)}) if paths else ({}, [])
+
+        for rel in declared_files(head, wanted):
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(head / rel, base / rel)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            on_base = pool.submit(only, base, wanted)
+            on_head = pool.submit(only, head, [*wanted, *collect])
+            checks = declared(wanted, collect, on_base.result(), on_head.result(), green_too=collect)
+    checks.setdefault("V3", {"status": "not checked", "details": "no --fail-to-pass IDs given"})
+    return {**checks, "V6": v6, **{v: {"status": "not checked", "details": "quick"} for v in FULL_ONLY}}
+
+
+def declared_files(head, ids):
+    return sorted({w.split("::")[0] for w in ids if (head / w.split("::")[0]).is_file()})
+
+
 def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed=0, tools=(), env=None):
     """collect: more node IDs that must be collected (V2), such as a ticket's criteria_map tests.
     size: the fail-to-pass tests' size (V8); minimum: the changed-line coverage floor (V9); seed: V7's
@@ -821,7 +900,7 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
                                                             "size": size, "out": str(repeat_out)})}
 
         # The declared tests' files from head, run against the base code (V3).
-        f2p_files = sorted({w.split("::")[0] for w in wanted if (head / w.split("::")[0]).is_file()})
+        f2p_files = declared_files(head, wanted)
         for rel in f2p_files:
             (base_f2p / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(head / rel, base_f2p / rel)
@@ -846,20 +925,8 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
             if env:
                 checks["V12"] = parity(env, base_env, head_env, base_env_run.result(), head_env_run.result())
 
-        must_collect = list(dict.fromkeys([*wanted, *collect]))
-        if must_collect:
-            missing = [w for w in must_collect if not any(matches(n, w) for n in head_results)]
-            checks["V2"] = {"status": "fail" if missing else "pass", "details": {"missing": missing}}
+        checks.update(declared(wanted, collect, on_base, (head_results, head_errors)))
         if wanted:
-            red, green = {}, {}
-            for w in wanted:
-                status, text = outcome(w, *on_base)
-                red[w] = {"base": status, "red": status in ("failed", "error"),
-                          "weak": status in ("failed", "error") and bool(WEAK.match(text))}
-                green[w] = {"head": outcome(w, head_results, head_errors)[0]}
-            checks["V3"] = {"status": "pass" if all(v["red"] for v in red.values()) else "fail", "details": red}
-            checks["V4"] = {"status": "pass" if all(v["head"] == "passed" for v in green.values()) else "fail",
-                            "details": green}
             checks["V7"], checks["V8"] = repeated(wanted, repeat_out, seed, size)
         for v in ("V2", "V3", "V4", "V7", "V8"):
             checks.setdefault(v, {"status": "not checked", "details": "no --fail-to-pass IDs given"})
@@ -880,6 +947,8 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
 
 def summary(result):
     lines = [f"AEGIS testcheck against {result['base']}: {result['result']}"]
+    if result["mode"] == "quick" and result["result"] == "pass":
+        lines[0] += " (quick; the full check is still needed: run it again without --quick)"
     for name, c in result["checks"].items():
         lines.append(f"  {name} {c['status']}" + (f": {c['details']}" if c["status"] != "pass" else ""))
     return "\n".join(lines)
@@ -892,9 +961,12 @@ def main(argv=None):
     ap.add_argument("--fail-to-pass", nargs="+", action="extend", default=[], metavar="NODE_ID")
     ap.add_argument("--allow-changed", nargs="+", action="extend", default=[], metavar="PATH")
     ap.add_argument("--seed", type=int, help="V7's shuffle seed; default: a random one, given in the report")
+    ap.add_argument("--quick", action="store_true",
+                    help="run only V1-V4 and V6 on the declared tests; the full check is still needed")
     ap.add_argument("--json", help="write the JSON result to this file instead of stdout")
     args = ap.parse_args(argv)
-    result = {"base": args.base, "ticket": args.ticket, "result": "not checked",
+    result = {"base": args.base, "ticket": args.ticket, "mode": "quick" if args.quick else "full",
+              "result": "not checked",
               "checks": {v: {"status": "not checked", "details": ""} for v in CHECKS}}
     code = 2
     try:
@@ -911,6 +983,9 @@ def main(argv=None):
         if args.ticket:
             ticket = load_ticket(root, args.ticket)
             if ticket.get("kind") == "env-upgrade":
+                if args.quick:
+                    raise SetupError(f"ticket {args.ticket}: --quick can't check kind env-upgrade, whose V12 needs "
+                                     f"the full suite")
                 env = environment(root, ticket, args.ticket)
             if ticket.get("tests") is not None:
                 tests = ticket["tests"]
@@ -928,12 +1003,18 @@ def main(argv=None):
                     minimum = float(minimum) if isinstance(minimum, str) else minimum
                 except ValueError:
                     raise SetupError(f"ticket {args.ticket}: tests.diff_coverage_min must be a number")
-        checks = run(root, args.base, [norm(w) for w in wanted], [norm(a) for a in allowed],
-                     [norm(c) for c in collect], size, minimum, seed, tools, env)
+        wanted, allowed, collect = ([norm(i) for i in ids] for ids in (wanted, allowed, collect))
+        if args.quick and not wanted + collect:
+            raise SetupError("--quick has no test to run: name some in the ticket's fail_to_pass or criteria_map, "
+                             "or with --fail-to-pass")
+        if args.quick:
+            checks = run_quick(root, args.base, wanted, allowed, collect)
+        else:
+            checks = run(root, args.base, wanted, allowed, collect, size, minimum, seed, tools, env)
         why = "no tests block in the ticket" if args.ticket else "no --ticket given"
         checks["V1"] = v1 or {"status": "not checked", "details": why}
         result["checks"] = {v: checks[v] for v in CHECKS}
-        if args.ticket and v1 is None:
+        if args.ticket and v1 is None and not args.quick:
             for v in ("V2", "V3", "V4", "V7", "V8"):
                 if result["checks"][v]["status"] == "not checked":
                     result["checks"][v]["details"] = why

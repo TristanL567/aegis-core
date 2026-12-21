@@ -167,7 +167,9 @@ class TestCheck(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def check(self, *args, python=None, env=None):
-        env = dict(os.environ, TMP=str(self.scratch), TEMP=str(self.scratch), TMPDIR=str(self.scratch), **(env or {}))
+        # When testcheck runs this file, its own settings must not reach the script under test.
+        outer = {k: v for k, v in os.environ.items() if not k.startswith("AEGIS_TESTCHECK_")}
+        env = dict(outer, TMP=str(self.scratch), TEMP=str(self.scratch), TMPDIR=str(self.scratch), **(env or {}))
         out = self.scratch.parent / "result.json"
         p = subprocess.run([python or sys.executable, str(SCRIPT), "--base", "main", "--json", str(out), *args],
                            cwd=self.repo, capture_output=True, text=True, env=env)
@@ -710,6 +712,118 @@ class TestCheck(unittest.TestCase):
         result = tc.integrity(base, head, ["sub/setup.cfg", "sub/tox.ini", "sub/pyproject.toml"])
         self.assertEqual(result["status"], "pass", result)
         self.assertEqual(len(result["details"]["allowed"]), 3)
+
+    # --- --quick ----------------------------------------------------------------------------
+
+    def test_quick_runs_only_the_quick_checks(self):
+        self.fix()
+        self.ticket(PLAIN_TICKET)
+        code, r, err = self.check("--ticket", "T-1", "--quick")
+        self.assertIsNotNone(r, err)
+        for v in ("V1", "V2", "V3", "V4", "V6"):
+            self.assertEqual(r["checks"][v]["status"], "pass", (v, err, r["checks"][v]))
+        for v in ("V5", "V7", "V8", "V9", "V12"):
+            self.assertEqual(r["checks"][v], {"status": "not checked", "details": "quick"}, v)
+        self.assertEqual(code, 0, r)
+
+        # A mapped test that isn't in fail_to_pass must still pass on head: V5 isn't there to catch it.
+        self.write("calc.py", CALC_FIXED.replace("def sub(a, b):\n    return a - b", "def sub(a, b):\n    return 0"))
+        code, r, err = self.check("--ticket", "T-1", "--quick")
+        self.assertEqual(r["checks"]["V4"]["status"], "fail", (err, r["checks"]["V4"]))
+        self.assertEqual(code, 1, r)
+
+        # Red on base is required, and an import error in one module doesn't hide the red of another.
+        self.write("calc.py", CALC_FIXED + "\n\ndef mul(a, b):\n    return a * b\n")
+        self.write("tests/test_a_mul.py", "from calc import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n")
+        ids = [FIX_ID, "tests/test_a_mul.py::test_mul"]
+        code, r, err = self.check("--quick", "--fail-to-pass", *ids)
+        self.assertEqual(code, 0, (err, r))
+        self.assertEqual([r["checks"]["V3"]["details"][i]["weak"] for i in ids], [False, True], r)
+        code, r, err = self.check("--quick", "--fail-to-pass", "tests/test_calc.py::test_sub")
+        self.assertEqual((code, r["checks"]["V3"]["status"]), (1, "fail"), (err, r))
+
+    def test_quick_runs_only_the_tickets_tests(self):
+        log = self.scratch.parent / "log"
+        log.mkdir()
+        self.git("switch", "-q", "main")
+        # One file per pytest process, naming its tree and every test it ran.
+        self.write("conftest.py", "import os, pathlib\n\n\ndef log(text):\n"
+                   "    with open(pathlib.Path(os.environ['PYTEST_LOG']) / str(os.getpid()), 'a') as f:\n"
+                   "        f.write(text + '\\n')\n\n\n"
+                   "def pytest_sessionstart(session):\n    log(session.config.rootpath.name)\n\n\n"
+                   "def pytest_runtest_setup(item):\n    log(item.nodeid)\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "log")
+        self.git("switch", "-q", "work")
+        self.git("merge", "-q", "main")
+        self.fix()
+        self.write("tests/test_calc.py", TESTS + NEW_TEST + "\n\ndef test_add_other():\n    assert add(1, 1) == 3\n")
+        self.write("tests/test_other.py", "import nowhere\n")
+        self.ticket(PLAIN_TICKET)
+        code, r, err = self.check("--ticket", "T-1", "--quick", env={"PYTEST_LOG": str(log)})
+        self.assertIsNotNone(r, err)
+        self.assertEqual(code, 0, (err, r))
+        runs = {lines[0]: set(lines[1:]) for lines in (p.read_text().splitlines() for p in log.iterdir())}
+        self.assertEqual(len(list(log.iterdir())), 2, runs)
+        self.assertEqual(set(runs), {"base", "head"})
+        self.assertIn(FIX_ID, runs["base"])
+        self.assertLessEqual(runs["base"], {FIX_ID, "tests/test_calc.py::test_sub"})
+        self.assertEqual(runs["head"], {FIX_ID, "tests/test_calc.py::test_sub"})
+
+    def test_quick_result_says_it_is_quick(self):
+        self.fix()
+        code, r, err = self.check("--quick", "--fail-to-pass", FIX_ID)
+        self.assertIsNotNone(r, err)
+        self.assertEqual((code, r["mode"]), (0, "quick"), (err, r))
+        self.assertIn("full check is still needed", err)
+        code, r, err = self.check("--fail-to-pass", FIX_ID)
+        self.assertEqual((code, r["mode"]), (0, "full"), (err, r))
+        self.assertNotIn("still needed", err)
+
+    def test_quick_setup_errors(self):
+        self.fix()
+        self.ticket(NO_TESTS_TICKET)
+        self.ticket(ENV_TICKET.format(base="no-such-python", head="no-such-python", extra=""), "T-2")
+        for args, why in (((), "no test to run"), (("--ticket", "T-1"), "no test to run"),
+                          (("--ticket", "T-2", "--fail-to-pass", FIX_ID), "env-upgrade")):
+            with self.subTest(args):
+                code, r, err = self.check("--quick", *args)
+                self.assertIsNotNone(r, err)
+                self.assertEqual((code, r["mode"], r["result"]), (2, "quick", "not checked"), r)
+                self.assertIn(why, r["error"])
+                self.assertIn("--quick", r["error"])
+
+    def test_inherited_skip_is_not_a_new_skip(self):
+        script = load_script()
+        marked = ("import pytest, unittest\n\npytestmark = pytest.mark.skipif(False, reason='m')\n\n\n"
+                  "@unittest.skipUnless(True, 'git')\nclass TestA(unittest.TestCase):\n"
+                  "    def test_old(self):\n        assert True\n")
+        plain = "import pytest, unittest\n\n\nclass TestA(unittest.TestCase):\n    def test_old(self):\n        assert True\n"
+        new = "\n    def test_new(self):\n        assert True\n"
+        skip = "\n    @unittest.skipUnless(False, 'x')\n    def test_new(self):\n        assert True\n"
+        listed = marked.replace("= pytest.mark.skipif(False, reason='m')",
+                                "= [pytest.mark.skipif(False, reason='m'), pytest.mark.slow]")
+        cases = {  # name: (base, head, tests flagged)
+            "in a marked class": (marked, marked + new, []),
+            "module test": (marked, marked + "\n\ndef test_new():\n    assert True\n", []),
+            "another marker beside the module's skip": (marked, listed + new, []),
+            "its own marker": (marked, marked + skip, ["TestA::test_new"]),
+            "marker added to the class": (plain, marked + new, ["TestA::test_new", "TestA::test_old"]),
+            "class marker changed": (marked, marked.replace("(True, 'git')", "(False, 'git')") + new,
+                                     ["TestA::test_new"]),
+            "new class with a marker": (marked, marked + "\n\n@pytest.mark.skipif(True, reason='x')\nclass TestB:\n"
+                                        "    def test_b(self):\n        assert True\n", ["TestB::test_b"]),
+            "new file": (None, marked, ["TestA::test_old"]),
+        }
+        for n, (name, (before, after, flagged)) in enumerate(cases.items()):
+            with self.subTest(name):
+                trees = [Path(self.tmp.name) / f"{side}{n}" for side in ("before", "after")]
+                for tree, text in zip(trees, (before, after)):
+                    tree.mkdir()
+                    if text is not None:
+                        (tree / "test_x.py").write_text(text, encoding="utf-8")
+                v6 = script.integrity(*trees, [])
+                self.assertEqual(sorted({f["test"] for f in v6["details"]["flagged"]}), flagged, v6)
 
     def test_without_pytest_nothing_is_checked(self):
         bare = Path(self.tmp.name) / "bare-venv"  # a fresh venv has no pytest
