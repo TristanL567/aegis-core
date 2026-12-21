@@ -1,0 +1,38 @@
+id: AEGIS-031
+goal: Repos that install or update AEGIS get tools/aegis_testcheck.py, and CONSIDER.md lets any repo adopt the test check on its own.
+context: >
+  Last ticket of epic AEGIS-E3. The validator skill calls the script by its
+  path in the host repo, so the bootstrap and update must place it there.
+  The installer's rule from AEGIS-023 holds: it replaces only missing files
+  or earlier AEGIS versions, recognised by AEGIS's exact header line, never a
+  repo's own file of the same name.
+epic: AEGIS-E3
+depends_on: [AEGIS-028, AEGIS-030]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-031.yaml
+  - tools/install_hooks.py
+  - evals/install/
+  - PROMPTS.md
+  - CONSIDER.md
+  - README.md
+must_not_touch:
+  - .claude/hooks/
+  - .githooks/
+  - .claude/settings.json
+  - tools/aegis_testcheck.py
+non_goals:
+  - Changing the script's checks.
+  - Shipping the script through the Claude Code plugin.
+acceptance_criteria:
+  - "tools/install_hooks.py copies tools/aegis_testcheck.py like the hook files: added when missing, updated when its header is AEGIS's, kept when the repo has its own file of that name; a rerun changes nothing, and --dry-run reports it."
+  - "PROMPTS.md's bootstrap and update prompts mention the test check, and the update prompt lists tools/aegis_testcheck.py among the paths the script may touch."
+  - "CONSIDER.md has a row for adopting the test check alone (files, what it adds, needs: pytest and a ticket or the CLI flags); README.md's parts table lists the script."
+  - "python evals/install/test_install.py covers the added, updated and kept cases for the script, and a rerun."
+verify:
+  - python evals/install/test_install.py
+  - grep -q "aegis_testcheck" PROMPTS.md
+  - grep -q "aegis_testcheck" CONSIDER.md
+smoke: []
+manual_checks:
+  - Run the update prompt in one of your other repos and read the script's report.

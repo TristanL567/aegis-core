@@ -4,7 +4,8 @@ Usage: python tools/install_hooks.py <aegis-core checkout> <target repo> [--dry-
 
 What it does, and prints:
 - copies .claude/hooks/aegis-guard.sh, .claude/hooks/aegis_guard.py,
-  .githooks/commit-msg and .githooks/post-commit, replacing only missing files
+  .githooks/commit-msg, .githooks/post-commit and the validator's test check
+  tools/aegis_testcheck.py, replacing only missing files
   or earlier AEGIS versions (a same-named file without AEGIS's exact header
   line is the repo's own and is left alone), and stages the scripts as
   executable;
@@ -32,7 +33,7 @@ import sys
 from pathlib import Path
 
 FILES = [".claude/hooks/aegis-guard.sh", ".claude/hooks/aegis_guard.py", ".githooks/commit-msg",
-         ".githooks/post-commit"]
+         ".githooks/post-commit", "tools/aegis_testcheck.py"]
 EXECUTABLE = {".claude/hooks/aegis-guard.sh", ".githooks/commit-msg", ".githooks/post-commit"}
 IGNORES = [".aegis/active-ticket", ".aegis/verdicts/", ".claude/worktrees/"]
 # Does nothing on a branch without the AEGIS files, so other branches still commit.
@@ -85,6 +86,7 @@ HEADERS = {
     ".claude/hooks/aegis_guard.py": ('"""AEGIS guard: enforces the rules that must always hold.',),
     ".githooks/commit-msg": ("# AEGIS: a commit's subject names the active ticket, and the validator approved",),
     ".githooks/post-commit": ("# AEGIS: the active ticket's own commit finishes it, so .aegis/active-ticket is",),
+    "tools/aegis_testcheck.py": ('"""AEGIS testcheck: compares a branch with its base in a pytest project.',),
 }
 
 
