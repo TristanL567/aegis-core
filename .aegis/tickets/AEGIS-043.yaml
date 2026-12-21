@@ -1,0 +1,32 @@
+id: AEGIS-043
+kind: docs
+goal: A recorded end-to-end run shows that the workflow delivers an epic and a bug fix from one prompt each, compared with the version before this epic.
+context: >
+  The parts are tested one by one, but nobody has run the whole workflow in a
+  connected repo. A skill earns its place here only if a test shows better
+  quality, or the same quality for fewer tokens.
+epic: AEGIS-E4
+depends_on: [AEGIS-042]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-043.yaml
+  - evals/end-to-end/
+must_not_touch:
+  - .claude/
+  - tools/
+  - AGENTS.md
+non_goals:
+  - Fixing what the run finds; each problem becomes a follow-up ticket.
+  - Creating or deleting GitHub repos without the human's yes.
+acceptance_criteria:
+  - "evals/end-to-end/ has a script that creates a small pytest project with one planted bug, and the two prompts: a two-story epic and the bug report."
+  - "The same two prompts run in fresh sessions on two copies, one with AEGIS from a4020a6 and one from this epic's branch."
+  - "README.md records for each run: human steps needed, minutes, tokens, validator rounds, and whether hidden acceptance tests that the agent never sees pass."
+  - "In the new version's runs, both prompts end in a merged pull request with green CI and no human step after the prompt; anything else is reported as a failure, not explained away."
+  - "Each problem found is listed with a proposed follow-up ticket."
+verify:
+  - test -s evals/end-to-end/README.md
+  - python evals/end-to-end/make_repo.py --help
+smoke: []
+manual_checks:
+  - Approve a private throwaway GitHub repo for the run, and its deletion afterwards.

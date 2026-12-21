@@ -1,0 +1,24 @@
+id: AEGIS-E4
+outcome: One prompt takes a request to a tested, reviewed pull request, and to main where the repo has opted in, with no human step in between.
+for: Developers who connect AEGIS to their own repos and want senior-level planning and delivery without steering each step.
+why: >
+  The loop stops after the commit, an epic is only an ID, there is no CI, the
+  test check has one slow mode, and an agent reads about 4,100 words before
+  its first ticket.
+decisions:
+  - The human decided on 2026-12-21 that agents may merge into the default branch, opt-in per repo and off by default.
+  - One story or bug is one ticket and one commit; tasks are a checklist inside the ticket.
+  - A standalone ticket gets its own pull request; an epic gets one for its branch.
+out_of_scope:
+  - Test runners other than pytest in tools/aegis_testcheck.py.
+  - Syncing tickets with GitHub Issues, Jira or other trackers.
+  - Automatic deploys and releases, and turning on auto-merge in aegis-core itself.
+stories:                      # in order; 038 to 040 don't depend on each other
+  - AEGIS-034                 # quiet post-commit hook without the guard
+  - AEGIS-038                 # plan epics, stories, bugs and tasks
+  - AEGIS-039                 # quick test loop
+  - AEGIS-040                 # CI on every pull request
+  - AEGIS-041                 # push, pull request, opt-in merge
+  - AEGIS-042                 # one coherent AGENTS.md
+  - AEGIS-043                 # proof in a throwaway repo
+done_when: In a throwaway repo, one prompt delivers a two-story epic and one prompt fixes a bug, each merged through a green pull request without a human step, as recorded in evals/end-to-end/README.md.

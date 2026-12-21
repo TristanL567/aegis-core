@@ -1,0 +1,52 @@
+id: AEGIS-038
+kind: interface
+goal: write-ticket plans like a senior analyst, with an epic file, story and bug forms, and a task checklist inside each ticket.
+context: >
+  An epic is only an ID on its tickets, and user stories and tasks aren't
+  described anywhere. The format file mixes the everyday ticket with a long
+  test-check reference, so every agent loads both. Old tickets stay valid.
+epic: AEGIS-E4
+depends_on: [AEGIS-036 and AEGIS-037 are merged]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-038.yaml
+  - .aegis/epics/AEGIS-E4.yaml
+  - .claude/skills/write-ticket/
+  - .claude/skills/validate/SKILL.md
+  - evals/tickets/test_formats.py
+must_not_touch:
+  - tools/
+  - .claude/hooks/
+  - AGENTS.md
+non_goals:
+  - Changing AGENTS.md, which AEGIS-042 does.
+  - Changing what the test check or the hooks enforce.
+acceptance_criteria:
+  - "ticket-format.md defines the epic file .aegis/epics/<ID>.yaml with id, outcome, for, why, out_of_scope, an ordered stories list and done_when, one end-to-end check; .aegis/epics/AEGIS-E4.yaml fits it."
+  - "ticket-format.md defines an optional story field (who wants what, and why) for features and an optional tasks field, an ordered checklist whose first item for a feature or bug is the failing test."
+  - "write-ticket says how to slice an epic: each story delivers something usable on its own, the riskiest comes first, and no story is only a technical layer unless a later one needs it."
+  - "The tests block, the V checks and the environment block move to .claude/skills/write-ticket/test-reference.md without losing a rule; ticket-format.md keeps a short tests example and links to it, and the kinds table exists once."
+  - "ticket-format.md is at most 800 words and write-ticket/SKILL.md at most 1200 (1661 and 1374 before)."
+  - "In epic mode the validator reads the epic file, runs done_when, and returns FIXES_REQUIRED when it fails or a listed story is missing; an epic without a file is still validated as before."
+  - "evals/tickets/test_formats.py checks that every YAML example in the two format files parses with the test check's reader, and that every epic file lists exactly the tickets that name it."
+tests:
+  criteria_map:
+    AC1: [evals/tickets/test_formats.py]
+    AC5: [evals/tickets/test_formats.py]
+    AC7: [evals/tickets/test_formats.py]
+  manual:
+    AC2: the validator reads the format text
+    AC3: the validator reads the skill text
+    AC4: the validator compares the moved reference with the base, rule by rule
+    AC6: the validator reads the epic-mode text
+  fail_to_pass: [evals/tickets/test_formats.py]
+tasks:
+  - Write test_formats.py and record it failing on the unchanged files.
+  - Move the test reference, then shorten ticket-format.md.
+  - Add the epic, story and tasks forms and the slicing rules.
+  - Update the validator's epic mode.
+verify:
+  - python evals/tickets/test_formats.py
+  - python evals/plugin/test_plugin.py
+smoke: []
+manual_checks: []
