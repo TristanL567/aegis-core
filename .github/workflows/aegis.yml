@@ -1,0 +1,49 @@
+# AEGIS: checks every pull request. The aegis job needs only this file and the
+# guard; the tests job runs this repo's own tests.
+#
+# The guard comes from the base branch when it has one, so a pull request that
+# edits the guard isn't judged by its own version. GitHub still takes this file
+# from the pull request: review any change to .github/workflows/.
+name: AEGIS
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]  # edited: a new base branch
+permissions:
+  contents: read
+jobs:
+  aegis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Commits name a ticket and stay in its scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          guard="$RUNNER_TEMP/aegis_guard.py"
+          git cat-file -e "$BASE^{commit}"  # stop here if the base isn't in the clone
+          # An older guard doesn't know "ci" and would pass everything.
+          if ! git show "$BASE:.claude/hooks/aegis_guard.py" > "$guard" 2>/dev/null || ! grep -q '^def ci(' "$guard"; then
+            echo "::notice::The base branch has no guard with a ci mode yet; using this pull request's."
+            cp .claude/hooks/aegis_guard.py "$guard"
+          fi
+          python3 "$guard" ci "$BASE"
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pytest coverage diff-cover
+      - run: python evals/tickets/test_formats.py
+      - run: python evals/plugin/test_plugin.py
+      - run: python evals/hooks/test_guard.py
+      - run: python evals/install/test_install.py
+      - run: python evals/testcheck/test_testcheck.py
