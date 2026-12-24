@@ -9,10 +9,12 @@ decisions:
   - The human decided on 2026-12-21 that agents may merge into the default branch, opt-in per repo and off by default.
   - One story or bug is one ticket and one commit; tasks are a checklist inside the ticket.
   - A standalone ticket gets its own pull request; an epic gets one for its branch.
+  - The human decided on 2026-12-24 to run the end-to-end proof locally only, without a throwaway GitHub repo.
 out_of_scope:
   - Test runners other than pytest in tools/aegis_testcheck.py.
   - Syncing tickets with GitHub Issues, Jira or other trackers.
   - Automatic deploys and releases, and turning on auto-merge in aegis-core itself.
+  - Proving push, pull request, CI and the agent's merge on GitHub; that stays unproven until a repo opts in.
 stories:                      # in order; 038 to 040 don't depend on each other
   - AEGIS-034                 # quiet post-commit hook without the guard
   - AEGIS-038                 # plan epics, stories, bugs and tasks
@@ -20,5 +22,5 @@ stories:                      # in order; 038 to 040 don't depend on each other
   - AEGIS-040                 # CI on every pull request
   - AEGIS-041                 # push, pull request, opt-in merge
   - AEGIS-042                 # one coherent AGENTS.md
-  - AEGIS-043                 # proof in a throwaway repo
-done_when: In a throwaway repo, one prompt delivers a two-story epic and one prompt fixes a bug, each merged through a green pull request without a human step, as recorded in evals/end-to-end/README.md.
+  - AEGIS-043                 # proof, run locally
+done_when: In local test projects, one prompt delivers a two-story epic and one prompt fixes a bug, each validated and committed without a human step and passing hidden tests, as recorded in evals/end-to-end/README.md.
