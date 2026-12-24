@@ -58,8 +58,10 @@ tests:
   on the base. A bug ticket without both fails V1.
 - `existing_tests_changed`: the only test files, conftest files or snapshots
   whose changes are not flagged by the test-integrity check (V6); a
-  directory ends with `/`. V6 compares base and head before any test runs,
-  so a file a test writes isn't a change.
+  directory ends with `/`. A test deleted or renamed in a listed file doesn't
+  fail V5 either; one still defined there, or new there, must pass. V6
+  compares base and head before any test runs, so a file a test writes isn't
+  a change.
 - `size`: how isolated the `fail_to_pass` tests are (V8). In `small`, any
   socket connection and `time.sleep` raise and fail V8, naming the call;
   `medium` allows `time.sleep` and connections to localhost only; `large`

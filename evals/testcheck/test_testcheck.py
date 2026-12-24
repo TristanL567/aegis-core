@@ -842,6 +842,46 @@ class TestCheck(unittest.TestCase):
                 v6 = script.integrity(*trees, [])
                 self.assertEqual(sorted({f["test"] for f in v6["details"]["flagged"]}), flagged, v6)
 
+    DELETED = TESTS.replace("def test_add_zero():\n    assert add(0, 0) == 0\n", "")
+
+    def test_planned_deletion_passes_v5(self):
+        zero = "tests/test_calc.py::test_add_zero"
+        allow = ("--allow-changed", "tests/test_calc.py")
+        self.write("tests/test_calc.py", self.DELETED)
+        code, r, err = self.check(*allow, inline=True)
+        self.assertEqual((code, r["checks"]["V5"]["status"]), (0, "pass"), (err, r["checks"]["V5"]))
+        self.assertEqual(r["checks"]["V5"]["details"]["allowed"], [zero])
+        self.assertEqual(r["checks"]["V5"]["details"]["lost"], {})
+        code, r, _ = self.check(inline=True)
+        self.assertEqual((code, r["checks"]["V5"]["details"]["lost"]), (1, {zero: "missing"}))
+        # A listed file excuses only the tests that are gone from it, not those that stopped passing.
+        still_defined = {
+            "failed": TESTS.replace("add(0, 0) == 0", "add(0, 0) == 1"),
+            "skipped": "import pytest\n" + TESTS.replace("def test_add_zero", "@pytest.mark.skip\ndef test_add_zero"),
+            "missing": TESTS + "\n\ntest_add_zero.__test__ = False\n",
+        }
+        for status, text in still_defined.items():
+            with self.subTest(status):
+                self.write("tests/test_calc.py", text)
+                code, r, _ = self.check(*allow, inline=True)
+                self.assertEqual((code, r["checks"]["V5"]["details"]["lost"]), (1, {zero: status}))
+        # Renaming a test doesn't excuse it from passing.
+        self.write("tests/test_calc.py", TESTS.replace("test_add_zero", "test_add_nil").replace("(0, 0) == 0", "(0, 0) == 1"))
+        code, r, _ = self.check(*allow, inline=True)
+        self.assertEqual((code, r["checks"]["V5"]["details"]["lost"]), (1, {"tests/test_calc.py::test_add_nil": "failed"}))
+
+    def test_sibling_ticket_passes_with_the_epics_listed_paths(self):
+        # T-2 of the same epic deleted a test that it lists; T-1 lists nothing.
+        self.write("calc.py", CALC_FIXED)
+        self.write("tests/test_calc.py", self.DELETED)
+        self.write("tests/test_fix.py", "from calc import add\n" + NEW_TEST)
+        self.ticket(PLAIN_TICKET.replace("tests/test_calc.py::test_add_fix", "tests/test_fix.py::test_add_fix"))
+        code, r, err = self.check("--ticket", "T-1", inline=True)
+        failed = {v for v, c in r["checks"].items() if c["status"] == "fail"}
+        self.assertEqual((code, failed), (1, {"V5", "V6"}), err)
+        code, r, err = self.check("--ticket", "T-1", "--allow-changed", "tests/test_calc.py", inline=True)
+        self.assertEqual((code, r["result"]), (0, "pass"), (err, r))
+
     def test_without_pytest_nothing_is_checked(self):
         bare = Path(self.tmp.name) / "bare-venv"  # a fresh venv has no pytest
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(bare)], check=True)

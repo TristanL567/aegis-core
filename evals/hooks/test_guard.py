@@ -507,6 +507,50 @@ class SubagentStop(unittest.TestCase):
         r.substop("Here is the summary you asked for.")
         self.assertTrue(r.verdict().startswith("APPROVED"))
 
+    @unittest.skipUnless(shutil.which("git"), "git not installed")
+    def test_verdict_goes_to_the_tickets_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main, tree = Path(tmp) / "main", Path(tmp) / "T 1"  # a worktree outside the main checkout
+
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                               cwd=main, check=True, capture_output=True)
+            main.mkdir()
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            git("worktree", "add", "-q", "-b", "t1", str(tree))
+            (tree / ".aegis" / "tickets").mkdir(parents=True)
+            (tree / ".aegis" / "tickets" / "T-001.yaml").write_text(TICKET)
+            (tree / ".aegis" / "active-ticket").write_text("T-001\n")
+
+            def stop(tid, verdict):
+                return run("subagent-stop", {"cwd": str(main),
+                                             "last_assistant_message": f"Ticket: {tid}\nVERDICT: {verdict}\n"})
+            verdict = tree / ".aegis" / "verdicts" / "T-001"
+            self.assertEqual(stop("T-002", "APPROVED"), (0, ""))
+            self.assertFalse((tree / ".aegis" / "verdicts").exists())
+            stop("T-001", "APPROVED")
+            self.assertTrue(verdict.is_file())
+            self.assertIn("APPROVED", verdict.read_text())
+            stop("T-001", "FIXES_REQUIRED")
+            self.assertFalse(verdict.exists())
+            self.assertFalse((main / ".aegis").exists())
+            # A leftover active ticket in the main checkout doesn't keep the verdict from the worktree.
+            (main / ".aegis").mkdir()
+            (main / ".aegis" / "active-ticket").write_text("T-001\n")
+            stop("T-001", "APPROVED")
+            self.assertTrue(verdict.is_file())
+            stop("T-001", "FIXES_REQUIRED")
+            self.assertFalse(verdict.exists())
+
+    def test_verdict_is_recorded_without_git(self):
+        r = Repo()
+        p = subprocess.run([sys.executable, str(GUARD), "subagent-stop"], capture_output=True, text=True,
+                           input=json.dumps({"cwd": str(r.root), "last_assistant_message":
+                                             "Ticket: T-001\nVERDICT: APPROVED\n"}), env=dict(os.environ, PATH=""))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("APPROVED", r.verdict())
+
     def test_never_blocks(self):
         self.assertEqual(Repo().substop("Ticket: T-001\nVERDICT: BLOCKED")[0], 0)
 
