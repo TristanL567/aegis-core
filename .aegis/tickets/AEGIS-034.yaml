@@ -1,0 +1,35 @@
+id: AEGIS-034
+goal: .githooks/post-commit does nothing, silently, when the checked-out tree has no .claude/hooks/aegis-guard.sh.
+context: >
+  core.hooksPath can point at another checkout's .githooks (the main
+  checkout here uses an absolute path), so the hook also runs on branches
+  or repos that predate AEGIS or don't ship the guard. There `sh
+  "$root/.claude/hooks/aegis-guard.sh" post-commit` prints "No such file or
+  directory" after every commit; the commit itself succeeds. The chained form
+  the installer writes into a repo's own post-commit (CHAIN_POST in
+  tools/install_hooks.py) already skips with `[ ! -f "$g" ] || ...`.
+  tools/install_hooks.py recognises an earlier AEGIS post-commit by its first
+  comment line, so that line must stay byte-identical.
+epic: AEGIS-E4
+depends_on: []
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-034.yaml
+  - .githooks/post-commit
+  - evals/hooks/test_guard.py
+must_not_touch:
+  - .githooks/commit-msg
+  - .claude/hooks/
+  - tools/install_hooks.py
+non_goals:
+  - commit-msg's behaviour without the guard (it refuses the commit; whether that is right is a separate decision for the human).
+acceptance_criteria:
+  - "In a git repo without .claude/hooks/aegis-guard.sh, running .githooks/post-commit exits 0 with empty stdout and stderr."
+  - "With the guard present, post-commit still clears .aegis/active-ticket after the ticket's own commit and not during a rebase (the existing post-commit tests in evals/hooks/test_guard.py pass unchanged)."
+  - "The hook's first comment line is unchanged, so python evals/install/test_install.py still recognises and updates it."
+verify:
+  - python evals/hooks/test_guard.py
+  - python evals/install/test_install.py
+smoke: []
+manual_checks:
+  - Make a commit on a branch without .claude/hooks/ and see that no error is printed.

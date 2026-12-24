@@ -1,0 +1,33 @@
+id: AEGIS-043
+kind: docs
+goal: A recorded local end-to-end run shows whether the workflow delivers an epic and a bug fix from one prompt each, compared with the version before this epic.
+context: >
+  The parts are tested one by one, but nobody has run the whole workflow in a
+  connected repo. A skill earns its place here only if a test shows better
+  quality, or the same quality for fewer tokens. The human chose on 2026-12-24
+  to run it locally only, so there is no GitHub repo.
+epic: AEGIS-E4
+depends_on: [AEGIS-042]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-043.yaml
+  - evals/end-to-end/
+must_not_touch:
+  - .claude/
+  - tools/
+  - AGENTS.md
+non_goals:
+  - Fixing what the run finds; each problem becomes a follow-up ticket.
+  - Any GitHub repo, pull request, CI run or merge into a default branch.
+acceptance_criteria:
+  - "evals/end-to-end/ has a script that creates a small pytest project with one planted bug, and the two prompts: a two-story epic and the bug report."
+  - "The same two prompts run in fresh sessions on local copies without a remote, one set with AEGIS from a4020a6 and one from this epic's branch."
+  - "README.md records for each run: human steps needed, minutes, tokens, validator rounds, and whether hidden acceptance tests that the agent never sees pass."
+  - "In the new version's runs, both prompts end in validated commits, on the ticket or epic branch, without a human step after the prompt, and the report says that there is no remote to deliver to; anything else is reported as a failure, not explained away."
+  - "README.md says that push, pull request, CI and merge on GitHub were not tested."
+  - "Each problem found is listed with a proposed follow-up ticket."
+verify:
+  - test -s evals/end-to-end/README.md
+  - python evals/end-to-end/make_repo.py --help
+smoke: []
+manual_checks: []

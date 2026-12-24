@@ -1,0 +1,52 @@
+id: AEGIS-039
+kind: feature
+goal: aegis_testcheck.py --quick checks only the ticket's own tests, red on base and green on head, for use while coding.
+story: An agent iterating on a ticket wants an answer from its own tests in seconds, so it can try many small steps and leave the full check to the validator and CI.
+context: >
+  The script always runs the whole suite on base and head, the repeats and
+  coverage, 4 to 6 pytest runs. Implementer and validator each pay for it. A
+  quick pass must never be mistaken for the full one.
+epic: AEGIS-E4
+depends_on: [AEGIS-037 is merged]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-039.yaml
+  - tools/aegis_testcheck.py
+  - evals/testcheck/test_testcheck.py
+must_not_touch:
+  - .claude/hooks/
+  - tools/install_hooks.py
+non_goals:
+  - Changing the result of any check when --quick isn't given.
+  - Documenting the flag in AGENTS.md or the skills, which AEGIS-042 does.
+acceptance_criteria:
+  - "With --quick, the script runs V1, V2, V3, V4 and V6 and reports V5, V7, V8, V9 and V12 as not checked (quick)."
+  - "With --quick, pytest starts at most twice, once on base and once on head, each with only the ticket's fail_to_pass and criteria_map tests: a failing test outside the ticket doesn't change the result."
+  - "The JSON result has mode quick or full, and a quick pass prints that the full check is still needed."
+  - "--quick without any test to run, or for kind env-upgrade, is a setup error (exit 2) that says why."
+  - "A new test in a class or module whose skip marker already exists on base is not reported by V6 as a new skip; adding a skip marker still is."
+tests:
+  criteria_map:
+    AC1: [evals/testcheck/test_testcheck.py::TestCheck::test_quick_runs_only_the_quick_checks]
+    AC2: [evals/testcheck/test_testcheck.py::TestCheck::test_quick_runs_only_the_tickets_tests]
+    AC3: [evals/testcheck/test_testcheck.py::TestCheck::test_quick_result_says_it_is_quick]
+    AC4: [evals/testcheck/test_testcheck.py::TestCheck::test_quick_setup_errors]
+    AC5: [evals/testcheck/test_testcheck.py::TestCheck::test_inherited_skip_is_not_a_new_skip]
+  fail_to_pass:
+    - evals/testcheck/test_testcheck.py::TestCheck::test_quick_runs_only_the_quick_checks
+    - evals/testcheck/test_testcheck.py::TestCheck::test_quick_runs_only_the_tickets_tests
+    - evals/testcheck/test_testcheck.py::TestCheck::test_quick_result_says_it_is_quick
+    - evals/testcheck/test_testcheck.py::TestCheck::test_quick_setup_errors
+    - evals/testcheck/test_testcheck.py::TestCheck::test_inherited_skip_is_not_a_new_skip
+  existing_tests_changed:
+    - path: evals/testcheck/test_testcheck.py
+      reason: new tests are added to a class that already carries skipUnless(git)
+  size: large
+tasks:
+  - Write the five tests and record them failing.
+  - Add --quick, then fix the V6 false positive.
+  - Time a quick and a full run on this ticket and put both in the report.
+verify:
+  - uv run --no-project --with pytest --with coverage --with diff-cover python evals/testcheck/test_testcheck.py
+smoke: []
+manual_checks: []

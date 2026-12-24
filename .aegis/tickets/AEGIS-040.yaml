@@ -1,0 +1,63 @@
+id: AEGIS-040
+kind: feature
+goal: Every pull request is checked by GitHub Actions for scope, commit subjects and tests, in aegis-core and in connected repos.
+story: A repo owner wants GitHub itself to show that a change kept to its ticket and passes the tests, so that a merge doesn't rest on what an agent reports.
+context: >
+  There is no CI, and scope is enforced only by a local Edit/Write hook that
+  shell writes bypass. Verdicts are local files, so CI can't see them: it
+  checks what it can compute itself. CI is the precondition for the opt-in
+  merge in AEGIS-041.
+epic: AEGIS-E4
+depends_on: [AEGIS-034, AEGIS-037 is merged]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-040.yaml
+  - .github/workflows/aegis.yml
+  - tools/ci/aegis.yml
+  - .claude/hooks/aegis_guard.py
+  - tools/install_hooks.py
+  - evals/hooks/test_guard.py
+  - evals/install/test_install.py
+must_not_touch:
+  - tools/aegis_testcheck.py
+  - .githooks/
+non_goals:
+  - Branch protection or any other GitHub setting, which the human changes.
+  - Proving the validator's verdict in CI.
+  - Deploy or release workflows.
+acceptance_criteria:
+  - "aegis_guard.py ci <base> fails, naming commit and path, when a commit between base and HEAD has no [ID] subject, names an ID with no ticket or epic file, or changes a file outside its ticket's allowed_areas or inside must_not_touch; a commit with an epic's ID may change only .aegis/epics/ and .aegis/tickets/. A merge commit is judged only by what it changes beyond merging its parents. It also fails when it can't read the base or either list of paths. Otherwise it passes."
+  - "A WIP commit in the range fails the check, since WIP is squashed before pushing."
+  - "The workflow runs on pull_request with contents: read only and no secrets, checks out full history, and runs the checker from the base branch when the base has it, so an edited checker doesn't judge itself. GitHub takes the workflow file itself from the pull request; a comment in it says so."
+  - "tools/ci/aegis.yml is the template for connected repos: an aegis job that needs only Python, and a tests job that fails with a clear message until the repo's own install and test commands are filled in."
+  - "The installer copies the template to .github/workflows/aegis.yml when it is missing, never overwrites an existing one, and says in its report that the test commands must be filled in."
+  - "aegis-core's own workflow runs the hooks, install, plugin and testcheck suites, and passes on this ticket's pull request."
+tests:
+  criteria_map:
+    AC1: [evals/hooks/test_guard.py::Ci::test_scope_subject_and_ticket]
+    AC2: [evals/hooks/test_guard.py::Ci::test_wip_commit_fails]
+    AC5: [evals/install/test_install.py::Install::test_workflow_is_copied_once]
+  manual:
+    AC3: the validator reads the workflow; the first pull request shows it running
+    AC4: the validator reads the template
+    AC6: visible only on GitHub, after the push
+  fail_to_pass:
+    - evals/hooks/test_guard.py::Ci::test_scope_subject_and_ticket
+    - evals/hooks/test_guard.py::Ci::test_wip_commit_fails
+    - evals/install/test_install.py::Install::test_workflow_is_copied_once
+  existing_tests_changed:
+    - path: evals/install/test_install.py
+      reason: the new test joins a class that already carries skipUnless(git), and file lists gain the workflow
+  size: large
+tasks:
+  - Write the three tests and record them failing.
+  - Add the ci mode to the guard, reusing its ticket parser and scope match.
+  - Write the template and aegis-core's workflow, then the installer step.
+verify:
+  - python evals/hooks/test_guard.py
+  - python evals/install/test_install.py
+  - python .claude/hooks/aegis_guard.py ci origin/main
+smoke: []
+manual_checks:
+  - Check that the workflow is green on the pull request.
+  - Optional, in GitHub's settings, require the aegis and tests checks on main.

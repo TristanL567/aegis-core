@@ -11,6 +11,9 @@ What it does, and prints:
   executable;
 - sets the AEGIS "hooks" entries in .claude/settings.json, replacing older
   AEGIS entries and keeping every other setting;
+- copies the pull request check tools/ci/aegis.yml to
+  .github/workflows/aegis.yml if that is missing, and never changes it after,
+  because the repo fills in its own test commands there;
 - adds .aegis/active-ticket, .aegis/verdicts/ and .claude/worktrees/ to
   .gitignore;
 - activates the commit check (commit-msg) and the ticket clearing
@@ -34,6 +37,7 @@ from pathlib import Path
 
 FILES = [".claude/hooks/aegis-guard.sh", ".claude/hooks/aegis_guard.py", ".githooks/commit-msg",
          ".githooks/post-commit", "tools/aegis_testcheck.py"]
+WORKFLOW = ("tools/ci/aegis.yml", ".github/workflows/aegis.yml")  # the template, and where the repo keeps its own
 EXECUTABLE = {".claude/hooks/aegis-guard.sh", ".githooks/commit-msg", ".githooks/post-commit"}
 IGNORES = [".aegis/active-ticket", ".aegis/verdicts/", ".claude/worktrees/"]
 # Does nothing on a branch without the AEGIS files, so other branches still commit.
@@ -152,7 +156,7 @@ class Installer:
 
     def preflight(self):
         """Return an error, or None after working out the whole plan."""
-        missing = [rel for rel in [*FILES, ".claude/settings.json"] if not (self.source / rel).is_file()]
+        missing = [rel for rel in [*FILES, WORKFLOW[0], ".claude/settings.json"] if not (self.source / rel).is_file()]
         if missing:
             return f"{self.source} is not an aegis-core checkout (missing {', '.join(missing)})"
         hooks = git(self.target, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
@@ -264,6 +268,18 @@ class Installer:
                     return f"{rel}: staged as executable (git add --chmod=+x)"
                 self.do(f"{rel}: staged as executable (git add --chmod=+x)", stage)
 
+    def copy_workflow(self):
+        src, dst = self.source / WORKFLOW[0], self.target / WORKFLOW[1]
+        if dst.exists():
+            self.report.append(f"{WORKFLOW[1]}: kept as it is")
+            return
+
+        def write():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+        self.do(f"{WORKFLOW[1]}: added; fill in the repo's test commands in its tests job, which fails until then",
+                write)
+
     def merge_settings(self):
         src = json.loads((self.source / ".claude/settings.json").read_text(encoding="utf-8"))
         dst_path = self.target / ".claude/settings.json"
@@ -351,6 +367,7 @@ def main(argv):
         print(f"{problem}; fix it first. Nothing was changed.")
         return 1
     inst.copy_files()
+    inst.copy_workflow()
     inst.merge_settings()
     inst.ignore()
     inst.activate()

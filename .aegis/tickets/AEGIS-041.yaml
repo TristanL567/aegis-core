@@ -1,0 +1,42 @@
+id: AEGIS-041
+kind: docs
+goal: After APPROVED the agent pushes, opens the pull request and follows CI by itself, and merges it where the repo has opted in.
+story: A repo owner wants to give one prompt and come back to a merged change, or to a pull request that is ready to merge.
+context: >
+  Today the loop ends at the commit. The human decided that agents may merge
+  into the default branch, opt-in per repo and off by default. The steps live
+  in a skill, loaded only when needed, so AGENTS.md stays small.
+epic: AEGIS-E4
+depends_on: [AEGIS-040]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-041.yaml
+  - .claude/skills/deliver/SKILL.md
+  - AGENTS.md
+  - .claude-plugin/plugin.json
+must_not_touch:
+  - .claude/hooks/
+  - tools/
+non_goals:
+  - Turning the opt-in on in aegis-core or any other repo.
+  - GitHub's own auto-merge feature or branch protection.
+  - Deploys and releases, which always stop for the human.
+acceptance_criteria:
+  - "The deliver skill covers push, pull request, CI and merge in at most 400 words, and AGENTS.md's commit step points to it."
+  - "A standalone ticket gets one pull request; an epic gets one for aegis/<EPIC>, opened after the epic validation. The title is the commit subject or epic outcome, and the body is the completion report."
+  - "The opt-in is the line 'AEGIS merge: auto' in AGENTS.md outside the aegis block. Only the human adds it; without it the agent stops at the open pull request."
+  - "With the opt-in, the agent merges only when the validator approved the exact commit being merged, at least one CI check ran and all passed on it, no merge gate is set and manual_checks is empty. It passes that commit to gh pr merge --match-head-commit, never uses --admin, and stops with the reason when a condition fails."
+  - "It never merges a pull request that changes AGENTS.md, .claude/, .githooks/, .github/workflows/ or tools/aegis_testcheck.py, because that one is judged by its own version of the rules, or whose merge starts a deploy or release."
+  - "AGENTS.md says that agents run in auto permission mode: they go through the loop without asking along the way, and still stop for gates and the 'Always stop' list. The human asked for this on 2026-12-24."
+  - "A red check caused by the change is fixed and validated again by a fresh subagent, for at most three rounds; then the agent asks the human."
+  - "AGENTS.md's 'Always stop' list allows merging to the default branch only under the opt-in, still forbids pushing to it directly, and keeps deploys, shared-data migrations, secrets, deleting data and rewriting pushed history as stops. Deleting a ticket's own merged branch is allowed."
+  - "A repo without a GitHub remote or gh ends at the commit, and the report says so."
+verify:
+  - python -c "import sys; n=len(open('.claude/skills/deliver/SKILL.md',encoding='utf-8').read().split()); print(n); sys.exit(n>400)"
+  - grep -q "AEGIS merge" AGENTS.md
+  - grep -q "Permission mode: auto" AGENTS.md
+  - grep -q "match-head-commit" .claude/skills/deliver/SKILL.md
+  - python evals/plugin/test_plugin.py
+smoke: []
+manual_checks:
+  - Read the merge conditions and check that you would accept an agent merging under them.

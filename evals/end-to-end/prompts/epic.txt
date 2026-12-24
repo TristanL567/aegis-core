@@ -1,0 +1,6 @@
+Follow AGENTS.md for this epic. human_gates: []
+
+Our accountant wants to import orders into their bookkeeping without retyping VAT. Two stories:
+
+1. An invoice with VAT per line. `invoice(order, vat_percent)` in shop/invoices.py returns a dict: "number" (the order number), "lines", "net", "vat" and "gross". Prices are net. Each entry of "lines" is a dict with "name", "net", "vat" and "gross"; its VAT is computed on the line's net and rounded as the README says. A discount code becomes one extra last line named "Discount SAVE10" (with the code used) whose net is minus the discount and whose VAT is the exact opposite of the VAT on that amount. "net", "vat" and "gross" are the sums of the lines.
+2. A CSV export of invoices. `python -m shop export <orders.json> <out.csv> --vat <percent>` writes one row per invoice line with the header `number,name,net,vat,gross`, amounts in cents. orders.json is a list of objects with "number", "lines" (each with "name", "unit_cents" and optionally "quantity") and optionally "code". An unknown discount code ends with exit code 1, names the order and the code on stderr, and leaves no output file.

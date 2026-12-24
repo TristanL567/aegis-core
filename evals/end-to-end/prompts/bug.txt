@@ -1,0 +1,3 @@
+Follow AGENTS.md for this bug report. human_gates: []
+
+A customer bought 3 posters at 19.99 with the code SAVE10. The order total shows 53.98, but it should be 53.97: ten percent of 59.97 is 5.997, which rounds to 6.00 off.

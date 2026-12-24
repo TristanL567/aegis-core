@@ -1,0 +1,44 @@
+id: AEGIS-042
+kind: docs
+goal: AGENTS.md is one coherent file of at most 900 words that carries the whole workflow, and the other documents stop repeating it.
+context: >
+  AGENTS.md is always loaded in every connected repo, and it has grown with
+  each ticket to 1,058 words. README.md and PROMPTS.md repeat its rules. The
+  new planning, quick check, CI and delivery steps must read as one workflow.
+epic: AEGIS-E4
+depends_on: [AEGIS-038, AEGIS-039, AEGIS-040, AEGIS-041]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-042.yaml
+  - AGENTS.md
+  - README.md
+  - PROMPTS.md
+  - CONSIDER.md
+  - .claude/skills/validate/SKILL.md
+  - .claude/skills/write-ticket/test-reference.md
+  - .claude/skills/write-ticket/ticket-format.md
+must_not_touch:
+  - .claude/hooks/
+  - tools/
+non_goals:
+  - Dropping or weakening a rule; a rule that should go is a question for the human.
+  - Changing the design-track or ux-test skills.
+acceptance_criteria:
+  - "AGENTS.md is at most 900 words, and the aegis:begin and aegis:end markers stay its first and last lines."
+  - "The loop reads in order: plan (epic, story or bug, tasks), failing test, code with --quick, full check by the validator, commit, deliver."
+  - "The report has a table mapping every rule of the old AGENTS.md to where it is now; no rule is lost."
+  - "README.md is at most 900 words and PROMPTS.md at most 750 (1416 and 1067 before); both link to a rule instead of restating it."
+  - "The bootstrap prompt covers the epic files, the CI workflow with its test commands, and the merge opt-in, which it asks the human about and leaves off by default."
+  - "The validator and test-reference.md say that a quick result never counts as the full check."
+  - "CONSIDER.md's test check row points to test-reference.md and lists the CI check and delivery, and ticket-format.md's example ticket names the example epic that lists it."
+  - "The permission mode line stays in AGENTS.md: agents go through the loop without asking for permission."
+verify:
+  - python -c "import sys; t=open('AGENTS.md',encoding='utf-8').read(); n=len(t.split()); print(n); l=t.strip().splitlines(); sys.exit(n>900 or l[0]!='<!-- aegis:begin -->' or l[-1]!='<!-- aegis:end -->')"
+  - python -c "import sys; w=lambda f:len(open(f,encoding='utf-8').read().split()); r,p=w('README.md'),w('PROMPTS.md'); print(r,p); sys.exit(r>900 or p>750)"
+  - grep -q -- "--quick" AGENTS.md
+  - python evals/hooks/test_guard.py
+  - grep -q "Permission mode: auto" AGENTS.md
+  - python evals/tickets/test_formats.py
+smoke: []
+manual_checks:
+  - Read AGENTS.md once as someone new to it.

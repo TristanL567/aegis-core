@@ -50,6 +50,7 @@ started. Work only inside that worktree.
    tests. In a pytest repo: `<test python> tools/aegis_testcheck.py
    --ticket <ID> --base <base> --json <tmp file outside the repo>`, started
    with the Python the repo runs its tests with (for example `uv run python`).
+   Never use `--quick`: a quick result doesn't count as the full check.
    Report every check the script emits (V1 to V9, and V12 for env-upgrade)
    under `Tests:`. A `fail` is blocking; list a `not checked` one under
    "Not checked"; a weak red (V3) is a non-blocking finding. Exit 2 is a
@@ -115,9 +116,12 @@ available at only one width is blocking: a task, figure, action, or label.
 **Epic mode.** When asked to validate an epic branch, do steps 3 to 7 on that
 branch against the default branch, with every ticket of the epic: scope is the
 union of their `allowed_areas`, and every ticket's `verify` and `smoke` must
-pass together. If the tickets carry `design_ref`, a `ux-test` inspection of
-the real build must exist. Fail the epic if it doesn't, if a spec task is
-unmet, or if a confirmed severity 3 or 4 finding is open.
+pass together. If `.aegis/epics/<ID>.yaml` exists, it is in scope and stands
+for the ticket in the request fit: check that every ticket in `stories` has its
+commit on the branch, and run `done_when` yourself. A missing story or a
+failing `done_when` is `FIXES_REQUIRED`. If the tickets carry `design_ref`, a
+`ux-test` inspection of the real build must exist. Fail the epic if it doesn't,
+if a spec task is unmet, or if a confirmed severity 3 or 4 finding is open.
 
 ## Verdict
 
