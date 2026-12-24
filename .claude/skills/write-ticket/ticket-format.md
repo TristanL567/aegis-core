@@ -10,7 +10,7 @@ goal: The outcome, in one sentence.
 story: An accountant wants VAT per invoice line, to reconcile without a calculator.
 context: >                    # the design intent or architecture boundary
   ...                         # to keep
-epic: null                    # epic ID if the ticket belongs to one
+epic: PROJ-E2                 # null if the ticket belongs to none
 depends_on: []                # ticket IDs or conditions; [] means none
 human_gates: []               # ticket, merge; [] means fully automatic
 allowed_areas:                # the only paths you may change

@@ -50,6 +50,7 @@ started. Work only inside that worktree.
    tests. In a pytest repo: `<test python> tools/aegis_testcheck.py
    --ticket <ID> --base <base> --json <tmp file outside the repo>`, started
    with the Python the repo runs its tests with (for example `uv run python`).
+   Never use `--quick`: a quick result doesn't count as the full check.
    Report every check the script emits (V1 to V9, and V12 for env-upgrade)
    under `Tests:`. A `fail` is blocking; list a `not checked` one under
    "Not checked"; a weak red (V3) is a non-blocking finding. Exit 2 is a

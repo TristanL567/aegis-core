@@ -18,6 +18,11 @@ block still maps every criterion, with test IDs in the repo runner's own form,
 the ticket's `verify` commands run those tests, and the validator reports the
 check as not applicable (not a pytest repo).
 
+`--quick`, for use while coding, runs only V1, V2, V3, V4 and V6 on the
+ticket's own tests. A quick pass never counts as the full check, which the
+validator runs. With no test in `fail_to_pass` or `criteria_map` it stops with
+exit 2; run the ticket's `verify` commands instead.
+
 ```yaml
 tests:
   criteria_map:               # criterion ID -> the tests that check it
