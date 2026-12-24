@@ -1,0 +1,64 @@
+id: AEGIS-044
+kind: bug
+goal: An automatic run isn't stopped by a planned test change, and the hooks work in a ticket's own worktree.
+context: >
+  The three non-blocking findings of AEGIS-E4's validation, as one ticket at
+  the human's request. The test check already has --allow-changed, so epic mode
+  needs no new option. Once the active ticket is written in the worktree, a
+  verdict must be recorded there too, or the commit hook refuses approved work:
+  a subagent's cwd is the main checkout when the worktree is outside it.
+epic: null
+depends_on: [AEGIS-E4 is merged]
+human_gates: []
+allowed_areas:
+  - .aegis/tickets/AEGIS-044.yaml
+  - tools/aegis_testcheck.py
+  - evals/testcheck/test_testcheck.py
+  - .claude/hooks/aegis_guard.py
+  - evals/hooks/test_guard.py
+  - evals/hooks/README.md
+  - .claude/skills/validate/SKILL.md
+  - .claude/skills/write-ticket/SKILL.md
+  - .claude/skills/write-ticket/test-reference.md
+  - AGENTS.md
+must_not_touch:
+  - tools/install_hooks.py
+  - .githooks/
+non_goals:
+  - A new option for the test check, or a change to V6 or V12.
+  - Accepting a changed parametrize case, which V5 still reports as missing.
+  - Tying a verdict to the content it approved.
+acceptance_criteria:
+  - "V5 accepts a missing test only when V6 found it deleted in a file listed in existing_tests_changed or --allow-changed, and names it under allowed: with tests/test_calc.py listed, deleting test_add_zero passes. Unlisted, it fails; so does a listed test that is still defined but fails, is skipped or doesn't run, and a new or renamed one that fails in a file with such a deletion."
+  - "In epic mode the validator adds the existing_tests_changed paths of the epic's other tickets with --allow-changed: ticket T-1, which lists nothing, fails V5 and V6 when T-2 deleted a test, and passes with T-2's path given."
+  - "AGENTS.md creates the worktree before the ticket is saved and its ID written to .aegis/active-ticket there, and write-ticket says the same; AGENTS.md stays at most 900 words."
+  - "A verdict from a subagent whose cwd is the main checkout is recorded in every worktree where that ticket is active, and nowhere when no worktree has it active."
+  - "evals/hooks/README.md lists the ci mode and states no test count."
+tests:
+  criteria_map:
+    AC1: [evals/testcheck/test_testcheck.py::TestCheck::test_planned_deletion_passes_v5]
+    AC2: [evals/testcheck/test_testcheck.py::TestCheck::test_sibling_ticket_passes_with_the_epics_listed_paths]
+    AC4: [evals/hooks/test_guard.py::SubagentStop::test_verdict_goes_to_the_tickets_worktree, evals/hooks/test_guard.py::SubagentStop::test_verdict_is_recorded_without_git]
+  manual:
+    AC3: the validator reads both texts; a verify command counts the words
+    AC5: the validator reads the file
+  fail_to_pass:
+    - evals/testcheck/test_testcheck.py::TestCheck::test_planned_deletion_passes_v5
+    - evals/testcheck/test_testcheck.py::TestCheck::test_sibling_ticket_passes_with_the_epics_listed_paths
+    - evals/hooks/test_guard.py::SubagentStop::test_verdict_goes_to_the_tickets_worktree
+  reproduction:
+    command: python evals/testcheck/test_testcheck.py -k planned_deletion -k sibling_ticket; python evals/hooks/test_guard.py -k tickets_worktree
+    observed_on_base: |
+      FAIL: test_planned_deletion_passes_v5: AssertionError: Tuples differ: (1, 'fail') != (0, 'pass')
+      FAIL: test_sibling_ticket_passes_with_the_epics_listed_paths: AssertionError: Tuples differ: (1, 'fail') != (0, 'pass')
+      FAIL: test_verdict_goes_to_the_tickets_worktree: AssertionError: False is not true
+  size: large
+verify:
+  - python evals/testcheck/test_testcheck.py
+  - python evals/hooks/test_guard.py
+  - python evals/tickets/test_formats.py
+  - python evals/install/test_install.py
+  - python evals/plugin/test_plugin.py
+  - python -c "import sys; n=len(open('AGENTS.md',encoding='utf-8').read().split()); print(n); sys.exit(n>900)"
+smoke: []
+manual_checks: []

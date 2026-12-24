@@ -13,11 +13,11 @@ may waive it for one trivial change. If your tool doesn't load skills, read
    steps as `tasks`; a short ticket for a one-sentence change; an epic of
    ordered tickets for larger work. A feature or bug has a `tests` block, an
    env-upgrade an `environment` block. If `human_gates` has `ticket`, wait for
-   approval. Save `.aegis/tickets/<ID>.yaml`, write `<ID>` to
-   `.aegis/active-ticket`, and note files already modified.
+   approval. Note files already modified.
 2. **Worktree.** Use branch `aegis/<ID>` in its own worktree, from
    `aegis/<EPIC>` in an epic, else the default branch. Your own container (CI,
-   a cloud session) counts as one.
+   a cloud session) counts as one. There, save `.aegis/tickets/<ID>.yaml` and
+   write `<ID>` to `.aegis/active-ticket`.
 3. **Failing test.** Start a behavior change with a check that fails without it
    (test, reproduction or recorded output), or say why none is feasible. Run a
    feature's or bug's new tests on the unchanged code and record the red

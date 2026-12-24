@@ -488,6 +488,14 @@ def find_verdict(data):
     return None
 
 
+def worktrees(root):
+    """root, then every worktree of its repository; root comes even without git."""
+    yield root
+    p = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=root, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    yield from (Path(line[9:]) for line in p.stdout.splitlines() if line.startswith("worktree "))
+
+
 def record_verdict(data):
     m = find_verdict(data)
     if not m:
@@ -495,16 +503,18 @@ def record_verdict(data):
     root = repo_root(Path(data.get("cwd") or "."))
     if root is None:
         return
-    tid, _ = active_ticket(root)
-    if not tid or m.group(1) != tid:
-        return
-    f = root / ".aegis" / "verdicts" / tid
-    if m.group(2) == "APPROVED":
-        f.parent.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.datetime.now().isoformat(timespec="seconds")
-        f.write_text(f"APPROVED {stamp} by subagent {data.get('agent_type', '?')}\n", encoding="utf-8")
-    elif f.exists():
-        f.unlink()
+    tid = m.group(1)
+    # The subagent's cwd can be the main checkout while the ticket is active in its own worktree.
+    for tree in worktrees(root):
+        if active_ticket(tree)[0] != tid:
+            continue
+        f = tree / ".aegis" / "verdicts" / tid
+        if m.group(2) == "APPROVED":
+            f.parent.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.datetime.now().isoformat(timespec="seconds")
+            f.write_text(f"APPROVED {stamp} by subagent {data.get('agent_type', '?')}\n", encoding="utf-8")
+        elif f.exists():
+            f.unlink()
 
 
 def main():

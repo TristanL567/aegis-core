@@ -39,8 +39,7 @@ intent. Draft the part that is clear and list the open questions for the rest.
 **Design tickets.** When the request is for a new screen, flow, or app
 feature whose design is still open, draft a design ticket (`kind: design`,
 always `human_gates: [ticket, merge]`; see the `design-track` skill)
-instead of implementation tickets. Your questions must cover these points,
-each with a recommended answer:
+instead of implementation tickets. Your questions must cover these points:
 - who uses it: personas from `.aegis/personas.yaml`, or three drafted
   personas for the human to confirm;
 - the 3 to 5 key tasks, and what success looks like for each;
@@ -139,8 +138,9 @@ Before showing the ticket, confirm:
   criteria together make `done_when` pass;
 - nothing in `goal` or `acceptance_criteria` depends on an unanswered question.
 
-Present the ticket as YAML; for an epic, the epic first, then each ticket. Save
-them, make an epic's Plan commit, and only then write the first ticket's ID to
-`.aegis/active-ticket`: the commit hook refuses other work once it is set. If
+Present the ticket as YAML; for an epic, the epic first, then each ticket.
+Commit an epic's files as its Plan. Then create the first ticket's worktree,
+save a standalone ticket there, and write the ID to its `.aegis/active-ticket`:
+once set, it blocks other commits. If
 `human_gates` includes `ticket`, save only after the human approves, and don't
 implement in the same turn unless told to; otherwise go on with the loop.

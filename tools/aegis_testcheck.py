@@ -22,7 +22,9 @@ Checks (the head is the working tree, committed or not):
   V3  each of them fails or errors on base (a failure that is only an
       ImportError or ModuleNotFoundError counts, but is marked weak)
   V4  each of them passes on head
-  V5  every test that passed on base still passes on head, and none is missing
+  V5  every test that passed on base still passes on head, and none is missing,
+      except one V6 found deleted in a file given with --allow-changed, where
+      the tests that are new must then pass
   V6  no test was deleted or weakened: fewer asserts, a new skip, skipif or
       xfail, a new `pragma: no cover`, a new ignore entry in filterwarnings
       (pyproject.toml, pytest.ini, setup.cfg, tox.ini), or a changed
@@ -932,10 +934,17 @@ def run(root, base_ref, wanted, allowed, collect=(), size=None, minimum=90, seed
             checks.setdefault(v, {"status": "not checked", "details": "no --fail-to-pass IDs given"})
 
         lost = lost_tests(base_results, head_results)
+        deleted = [f"{f['path']}::{f['test']}" for f in checks["V6"]["details"]["allowed"]
+                   if f["problem"] == "test deleted"]
+        planned = [n for n, status in lost.items() if status == "missing" and any(matches(n, d) for d in deleted)]
+        lost = {n: status for n, status in lost.items() if n not in planned}
+        changed = {n.split("::")[0] for n in planned}  # a renamed test is new there, and must pass
+        lost.update({n: r["status"] for n, r in head_results.items() if n not in base_results
+                     and n.split("::")[0] in changed and r["status"] in ("failed", "error")})
         checks["V5"] = {"status": "fail" if lost else "pass",
                         "details": {"passing_on_base": sum(r["status"] == "passed" for r in base_results.values()),
                                     "passing_on_head": sum(r["status"] == "passed" for r in head_results.values()),
-                                    "lost": lost}}
+                                    "lost": lost, "allowed": planned}}
         if missing_tools:
             checks["V9"] = {"status": "not checked",
                             "details": f"{' and '.join(missing_tools)} not installed for {sys.executable}"}

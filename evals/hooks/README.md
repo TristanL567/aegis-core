@@ -1,15 +1,17 @@
 # AEGIS hooks: tests (AEGIS-020)
 
-There are two kinds of hook. Both run `.claude/hooks/aegis_guard.py` through
-`aegis-guard.sh`, which starts whichever Python works.
+There are two kinds of hook, and a check for CI. All run
+`.claude/hooks/aegis_guard.py`: the hooks through `aegis-guard.sh`, which starts
+whichever Python works, and CI directly.
 
 | Hook | Wired in | Enforces |
 |---|---|---|
 | Claude Code PreToolUse, Edit/Write/MultiEdit/NotebookEdit | `.claude/settings.json` | Edits stay inside the active ticket's `allowed_areas` and outside `must_not_touch`. Verdict files can't be edited. |
 | Claude Code PreToolUse, Bash/PowerShell | `.claude/settings.json` | No `git stash`. |
-| Claude Code SubagentStop | `.claude/settings.json` | Records a validator's `Ticket: <ID>` / `VERDICT:` in `.aegis/verdicts/<ID>`. |
+| Claude Code SubagentStop | `.claude/settings.json` | Records a validator's `Ticket: <ID>` / `VERDICT:` in `.aegis/verdicts/<ID>` of every worktree where that ticket is active. |
 | git `commit-msg` | `.githooks/`, installed per clone with `git config core.hooksPath .githooks` | The subject starts with `[<ID>] ` (or the epic ID), and an APPROVED verdict is recorded. `[<ID>] WIP` commits, `fixup!`/`squash!` prefixes, and the commit that concludes a merge, cherry-pick or revert are exempt. |
 | git `post-commit` | `.githooks/`, with commit-msg | After a commit whose subject starts with `[<active ID>] ` and isn't WIP, clears `.aegis/active-ticket`. Not while a rebase replays commits; never fails the commit. |
+| `aegis_guard.py ci <base>` | `.github/workflows/aegis.yml`, on every pull request | Each commit after the base has a `[<ID>]` subject with a ticket or epic, isn't WIP, and stays in that ticket's scope. |
 
 **Why git checks the commits.** In three validation rounds, the first design
 read commit messages out of the shell command. Each round found another way
@@ -24,7 +26,7 @@ and for a human at the terminal.
 python evals/hooks/test_guard.py
 ```
 
-The 42 tests cover:
+The tests cover:
 - **Edits:** scope, must_not_touch, `.aegis/`, verdict files, flow-list and
   column-0 lists, an active-ticket file with a BOM.
 - **Stash:** every form the validators found, including global options,
@@ -42,7 +44,10 @@ The 42 tests cover:
 - **post-commit:** the ticket's own commit clears the active ticket; a WIP
   commit, another ID, or a rebase in progress leaves it.
 - **SubagentStop:** including reading the verdict from the subagent's
-  transcript when a hand-back tool carries the report.
+  transcript when a hand-back tool carries the report, and recording it in the
+  ticket's worktree when the subagent ran in the main checkout.
+- **ci:** scope, subjects, WIP, epic plan commits, merges, and a base or path
+  list that can't be read.
 - **Failing open:** unreadable input, an unreadable message file, a missing
   ticket file (for edits).
 
