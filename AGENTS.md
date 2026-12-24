@@ -30,17 +30,20 @@ and follow them.
    fix every failing check; exit 2 means the check could not run: fix the
    setup, or stop and say why. Elsewhere the ticket's `verify` commands run
    the mapped tests.
-4. **Validate** without asking: a fresh subagent that didn't write the code
-   follows `.claude/skills/validate/SKILL.md`. Give it the ticket ID,
-   worktree, base ref, the originating request and the already-modified
-   files, not your test results. On `FIXES_REQUIRED`, fix and validate with a
-   new subagent; after three failed rounds, ask the human. On `BLOCKED`,
-   bring it to the human.
+4. **Validate** without asking. Stage the ticket's work and note the tree that
+   `git write-tree` prints, for step 7. Then a fresh subagent that didn't
+   write the code follows `.claude/skills/validate/SKILL.md`. Give it the
+   ticket ID, worktree, base ref, the originating request and the
+   already-modified files, not your test results. On `FIXES_REQUIRED`, fix
+   and validate with a new subagent; after three failed rounds, ask the
+   human. On `BLOCKED`, bring it to the human.
 5. **Report** in the format below.
 6. **Commit** after `APPROVED`: one commit, `[ID] what changed` (description
-   at most 72 characters), with the ticket file and its work only. Push or
-   open a pull request when the human or the ticket asks; merge only as the
-   gates allow.
+   at most 72 characters), with the ticket file and its work only.
+7. **Deliver** without asking: follow `.claude/skills/deliver/SKILL.md` to
+   push, open the pull request, follow CI, and merge where the repo has opted
+   in. In an epic, merge each ticket into `aegis/<EPIC>` instead, and deliver
+   that branch once, after its own validation.
 
 One ticket per agent at a time; finish or explicitly abandon it before the
 next. Work too large for one ticket becomes an epic: ordered tickets, each
@@ -58,13 +61,20 @@ through this loop, then a fresh validator subagent runs every ticket's
 
 ## Human gates
 
+**Permission mode: auto.** Go through the whole loop without asking for
+permission along the way. Stop only for a gate, the list below, or where this
+file or a skill says to stop or ask.
+
 `human_gates` takes `ticket` (approve before work starts) and `merge` (approve
 before any merge, into an epic branch too). Default `[]`: no stops. Take
 gates from the human's words or issue labels; never remove one.
 
-Always stop for the human: merging or pushing to the default branch; deploys
-and releases; migrations on shared data; creating, reading out or changing
-secrets; deleting data or branches, or rewriting pushed history.
+Always stop for the human: pushing to the default branch, or merging into it
+unless the human put the line `AEGIS merge: auto` in this file, outside this
+block, and every condition of the `deliver` skill holds; deploys and
+releases; migrations on shared data; creating, reading out or changing
+secrets; deleting data or branches, except a ticket's own merged branch;
+rewriting pushed history.
 
 ## Isolation
 
