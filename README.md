@@ -1,5 +1,8 @@
 # AEGIS
 
+> **Frozen:** replaced by [EasyProcess](https://github.com/TristanL567/EasyProcess).
+> No new work here.
+
 **Scoped, independently validated, traceable changes from AI coding agents.**
 
 AI coding agents drift. They widen scope, refactor code nobody asked them to
